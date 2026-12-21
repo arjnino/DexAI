@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DexAI</string>
+    <string name="accessibility_service_label">DexAI Control Service</string>
+    <string name="accessibility_service_desc">Lets DexAI inspect windows per displayId (Phone &amp; Samsung DeX), perform user-approved gestures, and listen for the triple-Volume-Down kill switch.</string>
+    <string name="notif_listener_label">DexAI Notification Reader</string>
+    <string name="qs_tile_stop_label">Stop DexAI</string>
+
+    <!-- Navigation -->
+    <string name="nav_agent">Agent</string>
+    <string name="nav_terminal">Terminal</string>
+    <string name="nav_providers">Providers</string>
+    <string name="nav_security">Control</string>
+
+    <!-- Persistent Control Bar -->
+    <string name="tier_1_short">T1 A11y</string>
+    <string name="tier_2_short">T2 Shizuku</string>
+    <string name="tier_3_short">T3 Root</string>
+    <string name="stop_button">STOP</string>
+    <string name="kill_switch_desc">Emergency stop all agent actions</string>
+    <string name="display_selector_label">Display</string>
+    <string name="target_display_desc">Select target displayId</string>
+    <string name="theme_toggle_light">Switch to light theme</string>
+    <string name="theme_toggle_dark">Switch to dark theme</string>
+
+    <!-- Agent Screen -->
+    <string name="agent_new_session">New Task</string>
+    <string name="agent_history">History</string>
+    <string name="agent_prompt_placeholder">Tell DexAI what to plan, inspect, or run…</string>
+    <string name="agent_send">Run</string>
+    <string name="agent_empty_title">Local-first DeX agent ready</string>
+    <string name="agent_empty_subtitle">Pick a display and control tier above, then ask DexAI to inspect the screen, edit workspace files, run commands, or call MCP tools.</string>
+    <string name="agent_tokens_cost">Tokens: %1$d in / %2$d out • $%3$.4f</string>
+    <string name="agent_confirm_title">Confirm risky action</string>
+    <string name="agent_confirm_allow">Allow once</string>
+    <string name="agent_confirm_deny">Deny</string>
+    <string name="agent_parallel_subtasks">Parallel Sub-Tasks</string>
+    <string name="agent_no_provider_banner">No provider configured — tap Providers to add an API key, local Ollama, or OAuth sign-in.</string>
+    <string name="agent_copy_msg">Copy</string>
+    <string name="agent_rerun_msg">Re-run</string>
+    <string name="agent_delete_session">Delete</string>
+
+    <!-- Terminal Screen -->
+    <string name="terminal_new_tab">New tab</string>
+    <string name="terminal_clear">Clear</string>
+    <string name="terminal_paste">Paste</string>
+    <string name="terminal_copy_all">Copy</string>
+    <string name="terminal_sandbox_badge">Sandbox</string>
+    <string name="terminal_elevated_badge">Tier %1$d</string>
+    <string name="terminal_input_placeholder">Enter command (e.g. ls, cat README.md)…</string>
+    <string name="terminal_run">Run</string>
+
+    <!-- Providers & MCP Screen -->
+    <string name="providers_title">Providers &amp; Models</string>
+    <string name="providers_add">Add Provider</string>
+    <string name="providers_empty">No providers added yet. Add OpenAI-compatible, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, or OAuth2 sign-in.</string>
+    <string name="providers_test">Test</string>
+    <string name="providers_models">Fetch Models</string>
+    <string name="providers_delete">Remove</string>
+    <string name="providers_fallback_label">Fallback #%1$d</string>
+    <string name="providers_key_stored">Encrypted in Keystore</string>
+    <string name="providers_key_missing">No key stored</string>
+    <string name="wizard_title">Add Provider</string>
+    <string name="wizard_tab_api">API / Local</string>
+    <string name="wizard_tab_oauth">OAuth Sign-In</string>
+    <string name="wizard_name">Display Name</string>
+    <string name="wizard_base_url">Base URL</string>
+    <string name="wizard_model">Default Model</string>
+    <string name="wizard_api_key">API Key (Keystore-encrypted)</string>
+    <string name="wizard_client_id">OAuth Client ID</string>
+    <string name="wizard_auth_url">Authorization Endpoint</string>
+    <string name="wizard_token_url">Token Endpoint</string>
+    <string name="wizard_device_url">Device Code Endpoint</string>
+    <string name="wizard_scopes">Scopes</string>
+    <string name="wizard_save">Save Provider</string>
+    <string name="wizard_start_oauth">Start OAuth Sign-In</string>
+    <string name="wizard_start_device">Start Device Code</string>
+    <string name="wizard_cancel">Cancel</string>
+    <string name="mcp_title">MCP Tool Servers</string>
+    <string name="mcp_add">Add MCP</string>
+    <string name="mcp_sync">Sync Tools</string>
+    <string name="mcp_empty">No MCP servers configured. Connect external JSON-RPC 2.0 MCP tools over HTTP.</string>
+
+    <!-- Control, Displays, Security & Permissions Screen -->
+    <string name="security_displays_title">Displays &amp; DeX</string>
+    <string name="security_refresh_displays">Refresh</string>
+    <string name="security_tiers_title">Control Tiers</string>
+    <string name="security_tier1_desc">Tier 1 — AccessibilityService (UI tree, gestures, screenshots per displayId)</string>
+    <string name="security_tier2_desc">Tier 2 — Shizuku / Wireless Debugging Shell (STUB: requires paired Shizuku)</string>
+    <string name="security_tier3_desc">Tier 3 — Optional Root (OFF by default, auto-detected)</string>
+    <string name="security_kill_title">Emergency Kill Switches</string>
+    <string name="security_vol_kill_label">Triple Volume-Down Kill Switch</string>
+    <string name="security_policy_title">Risk Action Policies (Per Tier)</string>
+    <string name="security_perms_title">Permissions &amp; Why Needed</string>
+    <string name="security_audit_title">Local Audit Log</string>
+    <string name="security_audit_clear">Clear Log</string>
+    <string name="security_audit_empty">No actions recorded yet.</string>
+    <string name="perm_open_settings">Settings</string>
+    <string name="perm_request">Grant</string>
+    <string name="perm_granted">Active</string>
+    <string name="perm_needed">Not Enabled</string>
+    <string name="lang_label">Language</string>
+    <string name="cleartext_warning">Warning: non-loopback HTTP sends traffic unencrypted.</string>
+</resources>

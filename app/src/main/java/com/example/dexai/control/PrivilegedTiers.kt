@@ -1,0 +1,99 @@
+package com.example.dexai.control
+
+import android.content.Context
+import android.content.pm.PackageManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class TierStatusSnapshot(
+    val accessibilityBound: Boolean,
+    val notificationsBound: Boolean,
+    val shizukuInstalled: Boolean,
+    val shizukuBinderReady: Boolean,
+    val rootBinaryDetected: Boolean,
+    val rootEnabledByUser: Boolean,
+    val detectedSuPath: String?
+)
+
+/**
+ * Tier 2 (Shizuku / wireless debugging shell) and Tier 3 (optional root) adapters.
+ * NOTE / STUB: Direct Shizuku Binder IPC requires the Shizuku SDK dependency + paired
+ * Shizuku/ADB wireless-debugging server running on the user's device. In preview builds,
+ * detection is real while elevated command execution clearly reports STUB status.
+ */
+object PrivilegedTierDetector {
+
+    private val commonSuPaths = listOf(
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/system/app/Superuser.apk",
+        "/data/local/su",
+        "/data/local/bin/su",
+        "/data/local/xbin/su"
+    )
+
+    fun isShizukuInstalled(context: Context): Boolean = runCatching {
+        context.packageManager.getPackageInfo("moe.shizuku.privileged.api", PackageManager.GET_META_DATA)
+        true
+    }.getOrDefault(false)
+
+    fun detectSuPath(): String? = commonSuPaths.firstOrNull { path ->
+        runCatching { File(path).exists() }.getOrDefault(false)
+    }
+
+    fun snapshot(context: Context, rootEnabledByUser: Boolean): TierStatusSnapshot {
+        val su = detectSuPath()
+        return TierStatusSnapshot(
+            accessibilityBound = DexAIAccessibilityService.connected.value,
+            notificationsBound = DexAINotificationListenerService.connected.value,
+            shizukuInstalled = isShizukuInstalled(context),
+            shizukuBinderReady = false, // STUB: Requires runtime Shizuku SDK binder handshake
+            rootBinaryDetected = su != null,
+            rootEnabledByUser = rootEnabledByUser,
+            detectedSuPath = su
+        )
+    }
+}
+
+data class ShellExecutionResult(
+    val exitCode: Int,
+    val output: String,
+    val executedTierLabel: String,
+    val usedStubFallback: Boolean = false
+)
+
+object ElevatedShellRunner {
+    suspend fun runRootIfPermitted(command: String, rootEnabledByUser: Boolean): ShellExecutionResult =
+        withContext(Dispatchers.IO) {
+            val suPath = PrivilegedTierDetector.detectSuPath()
+            if (!rootEnabledByUser || suPath == null) {
+                return@withContext ShellExecutionResult(
+                    exitCode = 126,
+                    output = "[Tier 3 Root unavailable] Root is either disabled in Settings (default OFF) or no su binary was detected.",
+                    executedTierLabel = "Tier 3 (Unavailable)",
+                    usedStubFallback = true
+                )
+            }
+            runCatching {
+                val proc = ProcessBuilder(suPath, "-c", command)
+                    .redirectErrorStream(true)
+                    .start()
+                val text = proc.inputStream.bufferedReader().use { it.readText() }
+                val code = proc.waitFor()
+                ShellExecutionResult(code, text, "Tier 3 (Root: $suPath)")
+            }.getOrElse { err ->
+                ShellExecutionResult(1, "Root execution failed: ${err.message}", "Tier 3 (Error)")
+            }
+        }
+
+    fun shizukuUnavailableResult(command: String): ShellExecutionResult = ShellExecutionResult(
+        exitCode = 127,
+        output = "[STUB — Tier 2 Shizuku/ADB Shell not connected]\n" +
+            "Command requested: $command\n" +
+            "Install & start Shizuku via Wireless Debugging (no PC, no root) and bind the Shizuku SDK provider to run this at shell UID 2000.",
+        executedTierLabel = "Tier 2 (STUB)",
+        usedStubFallback = true
+    )
+}

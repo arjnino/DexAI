@@ -1,0 +1,6 @@
+{
+  "name": "DexAI",
+  "description": "Local-first Android & Samsung DeX agent with multi-display control, tiered permissions, built-in terminal, MCP client, multi-provider LLM streaming, and Georgian/English UI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

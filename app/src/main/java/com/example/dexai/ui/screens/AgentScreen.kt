@@ -1,0 +1,561 @@
+package com.example.dexai.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.dexai.agent.AgentRuntimeState
+import com.example.dexai.agent.PendingConfirmation
+import com.example.dexai.core.protocol.ProviderProfile
+import com.example.dexai.data.MessageEntity
+import com.example.dexai.data.SessionEntity
+import com.example.ui.theme.DangerRed
+import com.example.ui.theme.WarningAmber
+
+@Composable
+fun AgentScreen(
+    sessions: List<SessionEntity>,
+    activeSessionId: String?,
+    messages: List<MessageEntity>,
+    providers: List<ProviderProfile>,
+    selectedProviderId: String?,
+    selectedModelOverride: String?,
+    agentState: AgentRuntimeState,
+    activeDisplayLabel: String,
+    onNewSession: () -> Unit,
+    onSelectSession: (SessionEntity) -> Unit,
+    onDeleteSession: (String) -> Unit,
+    onSelectProviderModel: (String?, String?) -> Unit,
+    onSendPrompt: (String) -> Unit,
+    onResolveConfirmation: (Boolean) -> Unit,
+    onOpenProviders: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var inputText by remember { mutableStateOf("") }
+    var showHistory by remember { mutableStateOf(false) }
+    var showModelMenu by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    val activeSession = sessions.firstOrNull { it.id == activeSessionId }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    agentState.pendingConfirmation?.let { pending ->
+        RiskConfirmationDialog(
+            pending = pending,
+            onAllow = { onResolveConfirmation(true) },
+            onDeny = { onResolveConfirmation(false) }
+        )
+    }
+
+    if (showHistory) {
+        AlertDialog(
+            onDismissRequest = { showHistory = false },
+            title = { Text(stringResource(R.string.agent_history)) },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(sessions, key = { it.id }) { s ->
+                        Surface(
+                            onClick = {
+                                onSelectSession(s)
+                                showHistory = false
+                            },
+                            shape = MaterialTheme.shapes.medium,
+                            color = if (s.id == activeSessionId) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        s.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${s.status} • display #${s.targetDisplayId} • ${s.inputTokens + s.outputTokens} tok",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(onClick = { onDeleteSession(s.id) }) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = stringResource(R.string.agent_delete_session),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showHistory = false }) { Text("OK") }
+            }
+        )
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        // Session bar + per-task model selector + token/cost counter
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            IconButton(
+                onClick = { showHistory = true },
+                modifier = Modifier.testTag("history_button")
+            ) {
+                Icon(Icons.Rounded.History, contentDescription = stringResource(R.string.agent_history))
+            }
+            IconButton(
+                onClick = onNewSession,
+                modifier = Modifier.testTag("new_session_button")
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.agent_new_session))
+            }
+
+            Box(modifier = Modifier.weight(1f)) {
+                val activeProvider = providers.firstOrNull { it.id == selectedProviderId } ?: providers.firstOrNull()
+                val label = activeProvider?.let {
+                    "${it.name}: ${selectedModelOverride ?: it.defaultModel}"
+                } ?: "Select provider"
+                FilterChip(
+                    selected = activeProvider != null,
+                    onClick = {
+                        if (providers.isEmpty()) onOpenProviders() else showModelMenu = true
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = {
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                    },
+                    modifier = Modifier.testTag("model_selector_chip")
+                )
+                DropdownMenu(expanded = showModelMenu, onDismissRequest = { showModelMenu = false }) {
+                    providers.forEach { p ->
+                        val models = (listOf(p.defaultModel) + p.availableModels).distinct().take(10)
+                        models.forEach { m ->
+                            DropdownMenuItem(
+                                text = { Text("${p.name} • $m", style = MaterialTheme.typography.labelLarge) },
+                                onClick = {
+                                    onSelectProviderModel(p.id, m)
+                                    showModelMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Token & cost readout
+        if (activeSession != null) {
+            Text(
+                text = stringResource(
+                    R.string.agent_tokens_cost,
+                    activeSession.inputTokens,
+                    activeSession.outputTokens,
+                    activeSession.estimatedCostUsd
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+            )
+        }
+
+        // No-provider guidance banner
+        if (providers.isEmpty()) {
+            Surface(
+                onClick = onOpenProviders,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("no_provider_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = stringResource(R.string.agent_no_provider_banner),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        }
+
+        // Parallel sub-tasks strip
+        if (agentState.subTasks.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.agent_parallel_subtasks),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
+                agentState.subTasks.forEach { st ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Text(
+                            text = "${st.title} (${st.status})",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Conversation / Plan-Act-Observe stream
+        if (messages.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.agent_empty_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = stringResource(R.string.agent_empty_subtitle),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = "Target: $activeDisplayLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(messages, key = { it.id }) { msg ->
+                    MessageCard(
+                        msg = msg,
+                        onCopy = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("DexAI", msg.content))
+                        },
+                        onRerun = { onSendPrompt(msg.content) }
+                    )
+                }
+            }
+        }
+
+        // Prompt composer with hardware keyboard Ctrl+Enter shortcut
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    placeholder = { Text(stringResource(R.string.agent_prompt_placeholder), style = MaterialTheme.typography.bodyMedium) },
+                    maxLines = 4,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("agent_prompt_input")
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && ev.isCtrlPressed) {
+                                if (inputText.isNotBlank() && !agentState.isRunning) {
+                                    onSendPrompt(inputText)
+                                    inputText = ""
+                                }
+                                true
+                            } else false
+                        }
+                )
+                FilledIconButton(
+                    onClick = {
+                        if (inputText.isNotBlank()) {
+                            onSendPrompt(inputText)
+                            inputText = ""
+                        }
+                    },
+                    enabled = inputText.isNotBlank() && !agentState.isRunning,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .testTag("agent_send_button")
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = stringResource(R.string.agent_send)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageCard(
+    msg: MessageEntity,
+    onCopy: () -> Unit,
+    onRerun: () -> Unit
+) {
+    var contextMenuOpen by remember { mutableStateOf(false) }
+
+    val (bg, border, labelColor) = when (msg.role) {
+        "USER" -> Triple(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), MaterialTheme.colorScheme.onPrimaryContainer)
+        "TOOL" -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.primary)
+        "PLAN" -> Triple(MaterialTheme.colorScheme.surface, WarningAmber.copy(alpha = 0.45f), WarningAmber)
+        else -> Triple(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.secondary)
+    }
+
+    Box {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = bg,
+            border = BorderStroke(1.dp, border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(msg.id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                contextMenuOpen = true
+                            }
+                        }
+                    }
+                }
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (msg.role == "TOOL") {
+                            Icon(Icons.Rounded.Build, contentDescription = null, tint = labelColor, modifier = Modifier.size(14.dp))
+                        }
+                        Text(
+                            text = if (msg.toolName != null) "TOOL • ${msg.toolName}" else msg.role,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = labelColor
+                        )
+                    }
+                    msg.displayTag?.let {
+                        Text(
+                            text = it.take(36),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Text(
+                    text = msg.content.ifBlank { "…" },
+                    style = if (msg.role == "TOOL") MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+        DropdownMenu(expanded = contextMenuOpen, onDismissRequest = { contextMenuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.agent_copy_msg)) },
+                onClick = { onCopy(); contextMenuOpen = false }
+            )
+            if (msg.role == "USER") {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.agent_rerun_msg)) },
+                    onClick = { onRerun(); contextMenuOpen = false }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RiskConfirmationDialog(
+    pending: PendingConfirmation,
+    onAllow: () -> Unit,
+    onDeny: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDeny,
+        icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = DangerRed) },
+        title = { Text(stringResource(R.string.agent_confirm_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Tool: ${pending.toolName}", style = MaterialTheme.typography.titleMedium)
+                Text("Risk: ${pending.riskCategory.name} • Tier ${pending.tier.level}", style = MaterialTheme.typography.labelSmall, color = WarningAmber)
+                Text(pending.displayTag, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        pending.argsPreview,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDeny,
+                modifier = Modifier.testTag("confirm_deny_button")
+            ) {
+                Text(stringResource(R.string.agent_confirm_deny))
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onAllow,
+                colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                modifier = Modifier.testTag("confirm_allow_button")
+            ) {
+                Spacer(Modifier.width(2.dp))
+                Text(stringResource(R.string.agent_confirm_allow))
+            }
+        }
+    )
+}

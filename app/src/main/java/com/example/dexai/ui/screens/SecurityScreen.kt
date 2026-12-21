@@ -1,0 +1,465 @@
+package com.example.dexai.ui.screens
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.R
+import com.example.dexai.control.TierStatusSnapshot
+import com.example.dexai.core.security.ControlTier
+import com.example.dexai.core.security.PolicyAction
+import com.example.dexai.core.security.RiskCategory
+import com.example.dexai.data.AppPreferences
+import com.example.dexai.data.AuditLogEntity
+import com.example.dexai.display.TargetDisplay
+import com.example.ui.theme.DangerRed
+import com.example.ui.theme.SuccessGreen
+import com.example.ui.theme.WarningAmber
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun SecurityScreen(
+    prefs: AppPreferences,
+    displays: List<TargetDisplay>,
+    selectedDisplayId: Int,
+    tierStatus: TierStatusSnapshot,
+    auditLogs: List<AuditLogEntity>,
+    onRefreshDisplays: () -> Unit,
+    onSelectDisplay: (Int) -> Unit,
+    onToggleTheme: () -> Unit,
+    onSetLanguage: (String) -> Unit,
+    onSetRootEnabled: (Boolean) -> Unit,
+    onSetVolumeKill: (Boolean) -> Unit,
+    onUpdatePolicy: (ControlTier, RiskCategory, PolicyAction) -> Unit,
+    onClearAudit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var policyTierTab by remember { mutableStateOf(ControlTier.TIER_1_ACCESSIBILITY) }
+
+    val notifGrantedInitial = if (Build.VERSION.SDK_INT >= 33) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    } else true
+    var notifGranted by remember { mutableStateOf(notifGrantedInitial) }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notifGranted = it
+    }
+
+    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Language & Theme
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(R.string.lang_label), style = MaterialTheme.typography.titleMedium)
+                        FilterChip(
+                            selected = prefs.languageTag == "en",
+                            onClick = { onSetLanguage("en") },
+                            label = { Text("EN") },
+                            modifier = Modifier.testTag("lang_en_chip")
+                        )
+                        FilterChip(
+                            selected = prefs.languageTag == "ka",
+                            onClick = { onSetLanguage("ka") },
+                            label = { Text("ქარ") },
+                            modifier = Modifier.testTag("lang_ka_chip")
+                        )
+                    }
+                    IconButton(onClick = onToggleTheme, modifier = Modifier.testTag("security_theme_toggle")) {
+                        Icon(
+                            if (prefs.darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                            contentDescription = stringResource(if (prefs.darkTheme) R.string.theme_toggle_light else R.string.theme_toggle_dark)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Displays & Samsung DeX
+        item {
+            SectionHeader(
+                title = stringResource(R.string.security_displays_title),
+                action = {
+                    OutlinedButton(onClick = onRefreshDisplays) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(stringResource(R.string.security_refresh_displays))
+                    }
+                }
+            )
+        }
+        items(displays, key = { it.displayId }) { d ->
+            Surface(
+                onClick = { onSelectDisplay(d.displayId) },
+                shape = RoundedCornerShape(14.dp),
+                color = if (d.displayId == selectedDisplayId) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, if (d.displayId == selectedDisplayId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    RadioButton(selected = d.displayId == selectedDisplayId, onClick = { onSelectDisplay(d.displayId) })
+                    Icon(
+                        if (d.isDefaultPhone) Icons.Rounded.Smartphone else Icons.Rounded.DesktopWindows,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(d.shortLabel(), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${d.densityDpi}dpi • ${d.refreshRateHz.toInt()}Hz • rot=${d.rotation * 90}° • ${d.stateLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Control Tiers + Emergency Kill Switch
+        item {
+            SectionHeader(stringResource(R.string.security_tiers_title))
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TierRow(
+                        label = stringResource(R.string.security_tier1_desc),
+                        status = if (tierStatus.accessibilityBound) "ACTIVE" else "NOT ENABLED",
+                        ok = tierStatus.accessibilityBound
+                    )
+                    HorizontalDivider()
+                    TierRow(
+                        label = stringResource(R.string.security_tier2_desc),
+                        status = if (tierStatus.shizukuInstalled) "INSTALLED (STUB IPC)" else "NOT INSTALLED (STUB)",
+                        ok = tierStatus.shizukuBinderReady
+                    )
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.security_tier3_desc), style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                if (tierStatus.rootBinaryDetected) "su detected: ${tierStatus.detectedSuPath}" else "No su binary detected",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (tierStatus.rootBinaryDetected) WarningAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = prefs.rootEnabled,
+                            onCheckedChange = onSetRootEnabled,
+                            modifier = Modifier.testTag("root_optin_switch")
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionHeader(stringResource(R.string.security_kill_title))
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.security_vol_kill_label), style = MaterialTheme.typography.titleMedium)
+                            Text("Press Volume Down 3× rapidly to stop all agent actions. Quick Settings tile \"Stop DexAI\" is also available.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = prefs.volumeKillSwitchEnabled, onCheckedChange = onSetVolumeKill)
+                    }
+                }
+            }
+        }
+
+        // Per-Tier Risk Policy Matrix
+        item {
+            SectionHeader(stringResource(R.string.security_policy_title))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ControlTier.entries.forEach { t ->
+                    FilterChip(
+                        selected = policyTierTab == t,
+                        onClick = { policyTierTab = t },
+                        label = { Text("Tier ${t.level}") }
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val editableCategories = RiskCategory.entries.filter { it != RiskCategory.LOW_OBSERVE }
+                    editableCategories.forEach { cat ->
+                        val current = prefs.policyMatrix.actionFor(policyTierTab, cat)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                cat.name.replace('_', ' '),
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                PolicyAction.entries.forEach { action ->
+                                    FilterChip(
+                                        selected = current == action,
+                                        onClick = { onUpdatePolicy(policyTierTab, cat, action) },
+                                        label = { Text(action.name.take(4), style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Permissions Explained
+        item {
+            SectionHeader(stringResource(R.string.security_perms_title))
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PermissionRow(
+                        name = "INTERNET (Outbound Only)",
+                        reason = "Contacts only LLM providers and MCP servers you explicitly configure. Zero analytics, zero telemetry, zero inbound server.",
+                        active = true,
+                        onAction = null
+                    )
+                    HorizontalDivider()
+                    PermissionRow(
+                        name = "AccessibilityService (Tier 1)",
+                        reason = "Reads UI trees per displayId, runs gestures, captures screenshots, and handles the triple-Volume-Down kill switch.",
+                        active = tierStatus.accessibilityBound,
+                        actionLabel = stringResource(R.string.perm_open_settings),
+                        onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    )
+                    HorizontalDivider()
+                    PermissionRow(
+                        name = "Notification Listener (Optional)",
+                        reason = "Lets the agent read active notifications via list_notifications tool when you ask.",
+                        active = tierStatus.notificationsBound,
+                        actionLabel = stringResource(R.string.perm_open_settings),
+                        onAction = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    )
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        HorizontalDivider()
+                        PermissionRow(
+                            name = "POST_NOTIFICATIONS",
+                            reason = "Shows the foreground task status notification with an emergency STOP action button.",
+                            active = notifGranted,
+                            actionLabel = stringResource(R.string.perm_request),
+                            onAction = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Local Audit Log
+        item {
+            SectionHeader(
+                title = stringResource(R.string.security_audit_title),
+                action = {
+                    IconButton(onClick = onClearAudit, modifier = Modifier.testTag("clear_audit_button")) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = stringResource(R.string.security_audit_clear))
+                    }
+                }
+            )
+        }
+        if (auditLogs.isEmpty()) {
+            item {
+                Text(
+                    stringResource(R.string.security_audit_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            items(auditLogs.take(50), key = { it.id }) { log ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                "${log.toolName} • ${log.outcome}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (log.outcome == "OK") SuccessGreen else if (log.outcome == "DENIED" || log.outcome == "STOPPED") WarningAmber else DangerRed
+                            )
+                            Text(timeFmt.format(Date(log.timestamp)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(
+                            "displayId=${log.displayId} • ${log.tier} • risk=${log.riskCategory} (${log.policyAction})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(log.argsRedacted, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, action: (@Composable () -> Unit)? = null) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Rounded.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+            Text(title, style = MaterialTheme.typography.titleMedium)
+        }
+        action?.invoke()
+    }
+}
+
+@Composable
+private fun TierRow(label: String, status: String, ok: Boolean) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Text(
+            status,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (ok) SuccessGreen else WarningAmber
+        )
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    name: String,
+    reason: String,
+    active: Boolean,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)?
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(name, style = MaterialTheme.typography.titleMedium)
+            Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                stringResource(if (active) R.string.perm_granted else R.string.perm_needed),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (active) SuccessGreen else WarningAmber
+            )
+        }
+        if (onAction != null && actionLabel != null) {
+            OutlinedButton(onClick = onAction) { Text(actionLabel) }
+        }
+    }
+}
