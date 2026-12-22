@@ -7,6 +7,7 @@ import com.example.dexai.core.protocol.ProviderProfile
 import com.example.dexai.core.security.ControlTier
 import com.example.dexai.core.security.KeystoreVault
 import com.example.dexai.core.security.SecretRedactor
+import com.example.dexai.core.security.SecretStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -15,7 +16,7 @@ import java.util.UUID
 
 class DexAIRepository(
     private val db: DexAIDatabase,
-    val vault: KeystoreVault
+    val vault: SecretStore
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -36,35 +37,121 @@ class DexAIRepository(
     suspend fun getProvidersOnce(): List<ProviderProfile> =
         db.providerDao().getAll().map { it.toProfile() }
 
-    suspend fun saveProvider(profile: ProviderProfile, apiKeyOrToken: String? = null, refreshToken: String? = null) {
-        db.providerDao().upsert(profile.toEntity())
-        if (apiKeyOrToken != null) {
-            if (profile.authMode == AuthMode.API_KEY) {
-                vault.putSecret(KeystoreVault.providerApiKeySlot(profile.id), apiKeyOrToken)
-            } else if (profile.authMode == AuthMode.OAUTH_PKCE || profile.authMode == AuthMode.OAUTH_DEVICE_CODE) {
-                vault.putSecret(KeystoreVault.providerAccessTokenSlot(profile.id), apiKeyOrToken)
+    suspend fun ensureDefaultNvidiaProvider(preloadedKeys: List<String> = emptyList()): Boolean {
+        val validKeys = preloadedKeys
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.contains("DEFAULT_VALUE") && !it.startsWith("YOUR_") }
+            .distinct()
+
+        val existing = db.providerDao().getAll()
+        if (existing.isEmpty()) {
+            val defaultNim = ProviderProfile(
+                id = DEFAULT_NVIDIA_PROVIDER_ID,
+                name = "NVIDIA NIM",
+                kind = ProviderKind.NVIDIA_NIM,
+                authMode = AuthMode.API_KEY,
+                baseUrl = ProviderKind.NVIDIA_NIM.defaultBaseUrl,
+                defaultModel = DEFAULT_NVIDIA_MODEL,
+                enabled = true,
+                fallbackPriority = 0
+            )
+            if (validKeys.isNotEmpty()) {
+                saveProviderKeyList(defaultNim.id, validKeys)
             }
+            db.providerDao().upsert(defaultNim.toEntity())
+            return validKeys.isNotEmpty()
+        }
+
+        // If default NVIDIA NIM exists with no stored keys yet and Secrets/BuildConfig provides keys, seed them once.
+        val defaultExisting = existing.firstOrNull { it.id == DEFAULT_NVIDIA_PROVIDER_ID }
+        if (defaultExisting != null && validKeys.isNotEmpty() && getStoredApiKeys(defaultExisting.id).isEmpty()) {
+            saveProviderKeyList(defaultExisting.id, validKeys)
+            return true
+        }
+        return false
+    }
+
+    suspend fun saveProvider(
+        profile: ProviderProfile,
+        apiKeyOrToken: String? = null,
+        refreshToken: String? = null,
+        apiKeys: List<String>? = null,
+        replaceKeys: Boolean = false
+    ) {
+        // Persist Keystore secrets BEFORE upserting to Room so Flow collectors immediately see the updated key count.
+        if (profile.authMode == AuthMode.API_KEY) {
+            val cleanedNew = apiKeys
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                ?.distinct()
+                ?: listOfNotNull(apiKeyOrToken?.trim()?.takeIf { it.isNotBlank() })
+
+            if (replaceKeys) {
+                saveProviderKeyList(profile.id, cleanedNew)
+            } else if (cleanedNew.isNotEmpty()) {
+                val merged = (getStoredApiKeys(profile.id) + cleanedNew).distinct()
+                saveProviderKeyList(profile.id, merged)
+            }
+        } else if (apiKeyOrToken != null &&
+            (profile.authMode == AuthMode.OAUTH_PKCE || profile.authMode == AuthMode.OAUTH_DEVICE_CODE)
+        ) {
+            vault.putSecret(KeystoreVault.providerAccessTokenSlot(profile.id), apiKeyOrToken)
         }
         if (refreshToken != null) {
             vault.putSecret(KeystoreVault.providerRefreshTokenSlot(profile.id), refreshToken)
         }
+        db.providerDao().upsert(profile.toEntity())
     }
 
-    fun getProviderCredential(profile: ProviderProfile): String? = when (profile.authMode) {
-        AuthMode.API_KEY -> vault.getSecret(KeystoreVault.providerApiKeySlot(profile.id))
-        AuthMode.OAUTH_PKCE, AuthMode.OAUTH_DEVICE_CODE ->
-            vault.getSecret(KeystoreVault.providerAccessTokenSlot(profile.id))
-        AuthMode.NONE_LOCAL -> null
+    private fun saveProviderKeyList(providerId: String, keys: List<String>) {
+        if (keys.isEmpty()) {
+            vault.removeSecret(KeystoreVault.providerApiKeysSlot(providerId))
+            vault.removeSecret(KeystoreVault.providerApiKeySlot(providerId))
+        } else {
+            vault.putSecret(KeystoreVault.providerApiKeysSlot(providerId), json.encodeToString(keys))
+            vault.putSecret(KeystoreVault.providerApiKeySlot(providerId), keys.first())
+        }
     }
+
+    private fun getStoredApiKeys(providerId: String): List<String> {
+        val rawList = vault.getSecret(KeystoreVault.providerApiKeysSlot(providerId))
+        if (!rawList.isNullOrBlank()) {
+            val parsed = runCatching { json.decodeFromString<List<String>>(rawList) }
+                .getOrNull()
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                ?.distinct()
+            if (!parsed.isNullOrEmpty()) return parsed
+        }
+        val legacySingle = vault.getSecret(KeystoreVault.providerApiKeySlot(providerId))?.trim()
+        return if (!legacySingle.isNullOrBlank()) listOf(legacySingle) else emptyList()
+    }
+
+    fun getProviderKeys(profile: ProviderProfile): List<String> = when (profile.authMode) {
+        AuthMode.API_KEY -> getStoredApiKeys(profile.id)
+        AuthMode.OAUTH_PKCE, AuthMode.OAUTH_DEVICE_CODE ->
+            listOfNotNull(vault.getSecret(KeystoreVault.providerAccessTokenSlot(profile.id))?.takeIf { it.isNotBlank() })
+        AuthMode.NONE_LOCAL -> emptyList()
+    }
+
+    fun getProviderKeyCount(profile: ProviderProfile): Int = getProviderKeys(profile).size
+
+    fun getProviderCredential(profile: ProviderProfile): String? = getProviderKeys(profile).firstOrNull()
 
     fun hasProviderCredential(profile: ProviderProfile): Boolean =
-        profile.authMode == AuthMode.NONE_LOCAL || !getProviderCredential(profile).isNullOrBlank()
+        profile.authMode == AuthMode.NONE_LOCAL || getProviderKeys(profile).isNotEmpty()
 
     suspend fun deleteProvider(providerId: String) {
         db.providerDao().deleteById(providerId)
+        vault.removeSecret(KeystoreVault.providerApiKeysSlot(providerId))
         vault.removeSecret(KeystoreVault.providerApiKeySlot(providerId))
         vault.removeSecret(KeystoreVault.providerAccessTokenSlot(providerId))
         vault.removeSecret(KeystoreVault.providerRefreshTokenSlot(providerId))
+    }
+
+    companion object {
+        const val DEFAULT_NVIDIA_PROVIDER_ID = "default_nvidia_nim"
+        const val DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
     }
 
     suspend fun createSession(

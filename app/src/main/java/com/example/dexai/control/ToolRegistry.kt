@@ -165,7 +165,12 @@ class ToolRegistry(
                 }
                 "clipboard_read" -> withContext(Dispatchers.Main) {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() ?: "(clipboard empty)"
+                    val clip = cm.primaryClip
+                    if (clip != null && clip.itemCount > 0) {
+                        clip.getItemAt(0)?.coerceToText(context)?.toString() ?: "(clipboard empty)"
+                    } else {
+                        "(clipboard empty)"
+                    }
                 }
                 "clipboard_write" -> withContext(Dispatchers.Main) {
                     val text = args["text"]?.jsonPrimitive?.contentOrNull.orEmpty()

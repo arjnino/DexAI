@@ -1,15 +1,22 @@
 package com.example.dexai.ui
 
 import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudQueue
@@ -24,6 +31,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -39,8 +47,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -78,6 +87,10 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
     val tierStatus by viewModel.tierStatus.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
     val statusToast by viewModel.statusToast.collectAsStateWithLifecycle()
+    val credentialsVersion by viewModel.credentialsVersion.collectAsStateWithLifecycle()
+    val hasUsableProvider = remember(providers, credentialsVersion) {
+        providers.any { it.enabled && viewModel.hasCredential(it) }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusToast) {
@@ -87,18 +100,27 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
         }
     }
 
-    // Reactive Georgian / English locale wrapper (switches instantly without restarting Activity)
+    // Reactive Georgian / English Resources WITHOUT overriding LocalContext,
+    // preserving the real ComponentActivity for ActivityResultContracts & intents.
     val baseContext = LocalContext.current
-    val localizedContext = remember(baseContext, prefs.languageTag) {
-        val locale = Locale(prefs.languageTag)
-        val config = Configuration(baseContext.resources.configuration)
-        config.setLocale(locale)
-        baseContext.createConfigurationContext(config)
+    val localizedResources = remember(baseContext, prefs.languageTag) {
+        runCatching {
+            val locale = Locale.forLanguageTag(prefs.languageTag)
+            val config = Configuration(baseContext.resources.configuration)
+            config.setLocale(locale)
+            baseContext.createConfigurationContext(config).resources
+        }.getOrElse { baseContext.resources }
     }
 
     val activeDisplay = displays.firstOrNull { it.displayId == selectedDisplayId } ?: displays.firstOrNull()
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
-    CompositionLocalProvider(LocalContext provides localizedContext) {
+    CompositionLocalProvider(LocalLocalizedResources provides localizedResources) {
+        BackHandler(enabled = selectedTab != DexTab.AGENT) {
+            viewModel.selectTab(DexTab.AGENT)
+        }
         val navItems = listOf(
             Triple(DexTab.AGENT, R.string.nav_agent, Icons.Rounded.AutoAwesome),
             Triple(DexTab.TERMINAL, R.string.nav_terminal, Icons.Rounded.Terminal),
@@ -133,6 +155,7 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
         ) {
             val isMedium = maxWidth >= 600.dp && maxWidth < 840.dp
             val isExpandedDex = maxWidth >= 840.dp
+            val showBottomBar = !isMedium && !isExpandedDex && !imeVisible
 
             val primaryContent: @Composable (Modifier) -> Unit = { mod ->
                 when (selectedTab) {
@@ -141,6 +164,7 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                         activeSessionId = activeSessionId,
                         messages = messages,
                         providers = providers,
+                        hasUsableProvider = hasUsableProvider,
                         selectedProviderId = selectedProviderId,
                         selectedModelOverride = selectedModelOverride,
                         agentState = agentState,
@@ -172,8 +196,10 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                         mcpServers = mcpServers,
                         deviceCodeState = deviceCodeState,
                         hasCredential = viewModel::hasCredential,
+                        keyCountFor = viewModel::keyCountFor,
                         defaultModelFor = viewModel::defaultModelFor,
                         onSaveApiProvider = viewModel::saveApiProvider,
+                        onTestAndFetchDraft = viewModel::testAndFetchModelsDraft,
                         onStartOAuthPkce = viewModel::startOAuthPkce,
                         onStartDeviceCode = viewModel::startDeviceCodeFlow,
                         onDismissDeviceCode = viewModel::dismissDeviceCode,
@@ -199,6 +225,7 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                         onSetVolumeKill = viewModel::setVolumeKillSwitch,
                         onUpdatePolicy = viewModel::updatePolicy,
                         onClearAudit = viewModel::clearAuditLogs,
+                        onNotify = viewModel::showToast,
                         modifier = mod
                     )
                 }
@@ -206,17 +233,17 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
 
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
-                contentWindowInsets = WindowInsets.safeDrawing,
+                contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 bottomBar = {
-                    if (!isMedium && !isExpandedDex) {
+                    if (showBottomBar) {
                         NavigationBar {
                             navItems.forEach { (tab, labelRes, icon) ->
                                 NavigationBarItem(
                                     selected = selectedTab == tab,
                                     onClick = { viewModel.selectTab(tab) },
-                                    icon = { Icon(icon, contentDescription = stringResource(labelRes)) },
-                                    label = { androidx.compose.material3.Text(stringResource(labelRes), maxLines = 1) },
+                                    icon = { Icon(icon, contentDescription = tr(labelRes)) },
+                                    label = { Text(tr(labelRes), maxLines = 1) },
                                     modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
                                 )
                             }
@@ -224,19 +251,30 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                     }
                 }
             ) { innerPadding ->
-                Row(
-                    modifier = Modifier
+                val contentModifier = if (imeVisible) {
+                    Modifier
+                        .fillMaxSize()
+                        .padding(
+                            top = innerPadding.calculateTopPadding(),
+                            start = innerPadding.calculateStartPadding(layoutDirection),
+                            end = innerPadding.calculateEndPadding(layoutDirection)
+                        )
+                        .imePadding()
+                } else {
+                    Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                ) {
+                }
+
+                Row(modifier = contentModifier) {
                     if (isMedium || isExpandedDex) {
                         NavigationRail(modifier = Modifier.fillMaxHeight()) {
                             navItems.forEach { (tab, labelRes, icon) ->
                                 NavigationRailItem(
                                     selected = selectedTab == tab,
                                     onClick = { viewModel.selectTab(tab) },
-                                    icon = { Icon(icon, contentDescription = stringResource(labelRes)) },
-                                    label = { androidx.compose.material3.Text(stringResource(labelRes), maxLines = 1) },
+                                    icon = { Icon(icon, contentDescription = tr(labelRes)) },
+                                    label = { Text(tr(labelRes), maxLines = 1) },
                                     modifier = Modifier.testTag("rail_${tab.name.lowercase()}")
                                 )
                             }
@@ -248,6 +286,7 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                         PersistentControlBar(
                             isRunning = agentState.isRunning,
                             phaseLabel = agentState.phaseLabel,
+                            elapsedSeconds = agentState.elapsedSeconds,
                             activeTier = sessionTier,
                             displays = displays,
                             selectedDisplayId = selectedDisplayId,

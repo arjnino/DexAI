@@ -43,16 +43,26 @@ object PrivilegedTierDetector {
         runCatching { File(path).exists() }.getOrDefault(false)
     }
 
-    fun snapshot(context: Context, rootEnabledByUser: Boolean): TierStatusSnapshot {
+    fun snapshot(context: Context, rootEnabledByUser: Boolean): TierStatusSnapshot = runCatching {
         val su = detectSuPath()
-        return TierStatusSnapshot(
-            accessibilityBound = DexAIAccessibilityService.connected.value,
-            notificationsBound = DexAINotificationListenerService.connected.value,
+        TierStatusSnapshot(
+            accessibilityBound = runCatching { DexAIAccessibilityService.connected.value }.getOrDefault(false),
+            notificationsBound = runCatching { DexAINotificationListenerService.connected.value }.getOrDefault(false),
             shizukuInstalled = isShizukuInstalled(context),
             shizukuBinderReady = false, // STUB: Requires runtime Shizuku SDK binder handshake
             rootBinaryDetected = su != null,
             rootEnabledByUser = rootEnabledByUser,
             detectedSuPath = su
+        )
+    }.getOrElse {
+        TierStatusSnapshot(
+            accessibilityBound = false,
+            notificationsBound = false,
+            shizukuInstalled = false,
+            shizukuBinderReady = false,
+            rootBinaryDetected = false,
+            rootEnabledByUser = rootEnabledByUser,
+            detectedSuPath = null
         )
     }
 }

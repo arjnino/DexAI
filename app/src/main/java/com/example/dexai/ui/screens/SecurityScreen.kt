@@ -11,6 +11,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,7 +52,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
@@ -61,6 +62,7 @@ import com.example.dexai.core.security.RiskCategory
 import com.example.dexai.data.AppPreferences
 import com.example.dexai.data.AuditLogEntity
 import com.example.dexai.display.TargetDisplay
+import com.example.dexai.ui.tr
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.WarningAmber
@@ -68,6 +70,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SecurityScreen(
     prefs: AppPreferences,
@@ -83,17 +86,31 @@ fun SecurityScreen(
     onSetVolumeKill: (Boolean) -> Unit,
     onUpdatePolicy: (ControlTier, RiskCategory, PolicyAction) -> Unit,
     onClearAudit: () -> Unit,
+    onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var policyTierTab by remember { mutableStateOf(ControlTier.TIER_1_ACCESSIBILITY) }
 
-    val notifGrantedInitial = if (Build.VERSION.SDK_INT >= 33) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    } else true
+    val notifGrantedInitial = remember(context) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            runCatching {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+        } else true
+    }
     var notifGranted by remember { mutableStateOf(notifGrantedInitial) }
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        notifGranted = it
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notifGranted = granted
+    }
+
+    val safeOpenSettings: (String) -> Unit = { action ->
+        runCatching {
+            val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }.onFailure {
+            onNotify("Settings screen unavailable on this device.")
+        }
     }
 
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
@@ -115,13 +132,23 @@ fun SecurityScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp),
+                        .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text(stringResource(R.string.lang_label), style = MaterialTheme.typography.titleMedium)
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        ) {
+                            Icon(Icons.Rounded.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(tr(R.string.lang_label), style = MaterialTheme.typography.titleMedium)
+                        }
                         FilterChip(
                             selected = prefs.languageTag == "en",
                             onClick = { onSetLanguage("en") },
@@ -138,7 +165,7 @@ fun SecurityScreen(
                     IconButton(onClick = onToggleTheme, modifier = Modifier.testTag("security_theme_toggle")) {
                         Icon(
                             if (prefs.darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                            contentDescription = stringResource(if (prefs.darkTheme) R.string.theme_toggle_light else R.string.theme_toggle_dark)
+                            contentDescription = tr(if (prefs.darkTheme) R.string.theme_toggle_light else R.string.theme_toggle_dark)
                         )
                     }
                 }
@@ -148,16 +175,16 @@ fun SecurityScreen(
         // Displays & Samsung DeX
         item {
             SectionHeader(
-                title = stringResource(R.string.security_displays_title),
+                title = tr(R.string.security_displays_title),
                 action = {
                     OutlinedButton(onClick = onRefreshDisplays) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(stringResource(R.string.security_refresh_displays))
+                        Text(tr(R.string.security_refresh_displays))
                     }
                 }
             )
         }
-        items(displays, key = { it.displayId }) { d ->
+        items(displays.distinctBy { it.displayId }, key = { it.displayId }) { d ->
             Surface(
                 onClick = { onSelectDisplay(d.displayId) },
                 shape = RoundedCornerShape(14.dp),
@@ -191,7 +218,8 @@ fun SecurityScreen(
 
         // Control Tiers + Emergency Kill Switch
         item {
-            SectionHeader(stringResource(R.string.security_tiers_title))
+            SectionHeader(tr(R.string.security_tiers_title))
+            Spacer(Modifier.height(6.dp))
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -200,14 +228,14 @@ fun SecurityScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     TierRow(
-                        label = stringResource(R.string.security_tier1_desc),
+                        label = tr(R.string.security_tier1_desc),
                         status = if (tierStatus.accessibilityBound) "ACTIVE" else "NOT ENABLED",
                         ok = tierStatus.accessibilityBound
                     )
                     HorizontalDivider()
                     TierRow(
-                        label = stringResource(R.string.security_tier2_desc),
-                        status = if (tierStatus.shizukuInstalled) "INSTALLED (STUB IPC)" else "NOT INSTALLED (STUB)",
+                        label = tr(R.string.security_tier2_desc),
+                        status = if (tierStatus.shizukuInstalled) "INSTALLED (STUB)" else "NOT INSTALLED",
                         ok = tierStatus.shizukuBinderReady
                     )
                     HorizontalDivider()
@@ -217,7 +245,7 @@ fun SecurityScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.security_tier3_desc), style = MaterialTheme.typography.bodyMedium)
+                            Text(tr(R.string.security_tier3_desc), style = MaterialTheme.typography.bodyMedium)
                             Text(
                                 if (tierStatus.rootBinaryDetected) "su detected: ${tierStatus.detectedSuPath}" else "No su binary detected",
                                 style = MaterialTheme.typography.labelSmall,
@@ -235,7 +263,8 @@ fun SecurityScreen(
         }
 
         item {
-            SectionHeader(stringResource(R.string.security_kill_title))
+            SectionHeader(tr(R.string.security_kill_title))
+            Spacer(Modifier.height(6.dp))
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -249,8 +278,12 @@ fun SecurityScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.security_vol_kill_label), style = MaterialTheme.typography.titleMedium)
-                            Text("Press Volume Down 3× rapidly to stop all agent actions. Quick Settings tile \"Stop DexAI\" is also available.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(tr(R.string.security_vol_kill_label), style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Press Volume Down 3× rapidly to stop all agent actions. Quick Settings tile \"Stop DexAI\" is also available.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Switch(checked = prefs.volumeKillSwitchEnabled, onCheckedChange = onSetVolumeKill)
                     }
@@ -258,9 +291,10 @@ fun SecurityScreen(
             }
         }
 
-        // Per-Tier Risk Policy Matrix
+        // Per-Tier Risk Policy Matrix (stacked per category so narrow phones never clip!)
         item {
-            SectionHeader(stringResource(R.string.security_policy_title))
+            SectionHeader(tr(R.string.security_policy_title))
+            Spacer(Modifier.height(4.dp))
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -280,29 +314,30 @@ fun SecurityScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val editableCategories = RiskCategory.entries.filter { it != RiskCategory.LOW_OBSERVE }
-                    editableCategories.forEach { cat ->
+                    editableCategories.forEachIndexed { idx, cat ->
                         val current = prefs.policyMatrix.actionFor(policyTierTab, cat)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 cat.name.replace('_', ' '),
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.weight(1f)
+                                style = MaterialTheme.typography.labelLarge
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 PolicyAction.entries.forEach { action ->
                                     FilterChip(
                                         selected = current == action,
                                         onClick = { onUpdatePolicy(policyTierTab, cat, action) },
-                                        label = { Text(action.name.take(4), style = MaterialTheme.typography.labelSmall) }
+                                        label = { Text(action.name, style = MaterialTheme.typography.labelSmall) }
                                     )
                                 }
                             }
+                        }
+                        if (idx < editableCategories.lastIndex) {
+                            HorizontalDivider()
                         }
                     }
                 }
@@ -311,7 +346,8 @@ fun SecurityScreen(
 
         // Permissions Explained
         item {
-            SectionHeader(stringResource(R.string.security_perms_title))
+            SectionHeader(tr(R.string.security_perms_title))
+            Spacer(Modifier.height(6.dp))
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -330,16 +366,16 @@ fun SecurityScreen(
                         name = "AccessibilityService (Tier 1)",
                         reason = "Reads UI trees per displayId, runs gestures, captures screenshots, and handles the triple-Volume-Down kill switch.",
                         active = tierStatus.accessibilityBound,
-                        actionLabel = stringResource(R.string.perm_open_settings),
-                        onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        actionLabel = tr(R.string.perm_open_settings),
+                        onAction = { safeOpenSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
                     )
                     HorizontalDivider()
                     PermissionRow(
                         name = "Notification Listener (Optional)",
                         reason = "Lets the agent read active notifications via list_notifications tool when you ask.",
                         active = tierStatus.notificationsBound,
-                        actionLabel = stringResource(R.string.perm_open_settings),
-                        onAction = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        actionLabel = tr(R.string.perm_open_settings),
+                        onAction = { safeOpenSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) }
                     )
                     if (Build.VERSION.SDK_INT >= 33) {
                         HorizontalDivider()
@@ -347,8 +383,11 @@ fun SecurityScreen(
                             name = "POST_NOTIFICATIONS",
                             reason = "Shows the foreground task status notification with an emergency STOP action button.",
                             active = notifGranted,
-                            actionLabel = stringResource(R.string.perm_request),
-                            onAction = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                            actionLabel = tr(R.string.perm_request),
+                            onAction = {
+                                runCatching { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                                    .onFailure { onNotify("Could not open permission prompt.") }
+                            }
                         )
                     }
                 }
@@ -358,10 +397,14 @@ fun SecurityScreen(
         // Local Audit Log
         item {
             SectionHeader(
-                title = stringResource(R.string.security_audit_title),
+                title = tr(R.string.security_audit_title),
                 action = {
-                    IconButton(onClick = onClearAudit, modifier = Modifier.testTag("clear_audit_button")) {
-                        Icon(Icons.Rounded.DeleteSweep, contentDescription = stringResource(R.string.security_audit_clear))
+                    IconButton(
+                        onClick = onClearAudit,
+                        enabled = auditLogs.isNotEmpty(),
+                        modifier = Modifier.testTag("clear_audit_button")
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = tr(R.string.security_audit_clear))
                     }
                 }
             )
@@ -369,7 +412,7 @@ fun SecurityScreen(
         if (auditLogs.isEmpty()) {
             item {
                 Text(
-                    stringResource(R.string.security_audit_empty),
+                    tr(R.string.security_audit_empty),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -427,7 +470,7 @@ private fun TierRow(label: String, status: String, ok: Boolean) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(end = 8.dp))
         Text(
             status,
             style = MaterialTheme.typography.labelSmall,
@@ -449,11 +492,11 @@ private fun PermissionRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(name, style = MaterialTheme.typography.titleMedium)
             Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                stringResource(if (active) R.string.perm_granted else R.string.perm_needed),
+                tr(if (active) R.string.perm_granted else R.string.perm_needed),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (active) SuccessGreen else WarningAmber
             )

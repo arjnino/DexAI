@@ -57,6 +57,7 @@ object UrlPolicyValidator {
 object SecretRedactor {
     private val patterns = listOf(
         Regex("""(Bearer\s+)[A-Za-z0-9\-._~+/]+=*""", RegexOption.IGNORE_CASE) to "$1[REDACTED]",
+        Regex("""\bnvapi-[A-Za-z0-9\-_]{16,}\b""") to "nvapi-[REDACTED]",
         Regex("""\bsk-[A-Za-z0-9\-_]{12,}\b""") to "sk-[REDACTED]",
         Regex("""\bAIza[A-Za-z0-9\-_]{20,}\b""") to "AIza[REDACTED]",
         Regex("""\bgocsp[A-Za-z0-9\-_]{12,}\b""") to "[REDACTED]",

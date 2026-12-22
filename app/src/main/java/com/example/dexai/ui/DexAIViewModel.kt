@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.DexAIApplication
 import com.example.dexai.agent.AgentRuntimeState
 import com.example.dexai.control.McpToolBinding
@@ -114,6 +115,9 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusToast = MutableStateFlow<String?>(null)
     val statusToast: StateFlow<String?> = _statusToast.asStateFlow()
 
+    private val _credentialsVersion = MutableStateFlow(0)
+    val credentialsVersion: StateFlow<Int> = _credentialsVersion.asStateFlow()
+
     private val _deviceCodeState = MutableStateFlow<DeviceCodeResponse?>(null)
     val deviceCodeState: StateFlow<DeviceCodeResponse?> = _deviceCodeState.asStateFlow()
 
@@ -142,6 +146,14 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
             syncAllMcpServersSilently()
         }
         viewModelScope.launch {
+            val preloaded = listOf(
+                BuildConfig.nvidia1,
+                BuildConfig.nvidia2,
+                BuildConfig.nvidia3
+            )
+            if (repo.ensureDefaultNvidiaProvider(preloaded)) {
+                _credentialsVersion.value++
+            }
             if (sessions.value.isEmpty()) {
                 val created = repo.createSession(
                     title = "Session 1",
@@ -158,8 +170,8 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
     fun selectTab(tab: DexTab) {
         _selectedTab.value = tab
         if (tab == DexTab.SECURITY) {
-            refreshDisplays()
-            refreshTierStatus(prefs.value.rootEnabled)
+            runCatching { refreshDisplays() }
+            runCatching { refreshTierStatus(prefs.value.rootEnabled) }
         }
     }
 
@@ -266,8 +278,15 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
             ).id.also { _activeSessionId.value = it }
 
             val existing = repo.getSession(sid)
-            if (existing != null && existing.title.startsWith("Session ") || existing?.title?.startsWith("Task ") == true) {
+            if (existing != null && (existing.title.startsWith("Session ") || existing.title.startsWith("Task "))) {
                 repo.updateSession(existing.copy(title = trimmed.take(32), updatedAt = System.currentTimeMillis()))
+            }
+
+            val enabled = repo.getProvidersOnce().filter { it.enabled }
+            if (enabled.isEmpty()) {
+                showToast("No provider configured — open Providers to add one.")
+            } else if (enabled.none { repo.hasProviderCredential(it) }) {
+                showToast("Add an API key in Providers → Edit first.")
             }
 
             agentEngine.runTask(
@@ -297,31 +316,130 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
         kind: ProviderKind,
         baseUrl: String,
         defaultModel: String,
-        apiKey: String
+        apiKeys: List<String>,
+        replaceKeys: Boolean = false,
+        existingId: String? = null,
+        availableModels: List<String> = emptyList()
     ): String? {
         val validation = UrlPolicyValidator.validateEndpoint(baseUrl)
         if (validation is UrlValidationResult.Invalid) {
             return validation.reason
         }
         val cleanUrl = (validation as UrlValidationResult.Valid).normalizedUrl
+        val existing = existingId?.let { id -> providers.value.firstOrNull { it.id == id } }
         val isLocal = kind == ProviderKind.OLLAMA || kind == ProviderKind.LM_STUDIO
-        val authMode = if (isLocal && apiKey.isBlank()) AuthMode.NONE_LOCAL else AuthMode.API_KEY
+        val cleanedKeys = apiKeys
+            .flatMap { it.lines() }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val hasExistingKeys = existing != null && repo.getProviderKeyCount(existing) > 0
+        val authMode = when {
+            existing != null && existing.authMode != AuthMode.API_KEY && existing.authMode != AuthMode.NONE_LOCAL -> existing.authMode
+            isLocal && cleanedKeys.isEmpty() && (!hasExistingKeys || replaceKeys) -> AuthMode.NONE_LOCAL
+            else -> AuthMode.API_KEY
+        }
+        val mergedModels = if (availableModels.isNotEmpty()) availableModels else existing?.availableModels.orEmpty()
         val profile = ProviderProfile(
-            id = UUID.randomUUID().toString(),
-            name = name.ifBlank { kind.displayName },
+            id = existing?.id ?: UUID.randomUUID().toString(),
+            name = name.trim().ifBlank { kind.displayName },
             kind = kind,
             authMode = authMode,
             baseUrl = cleanUrl,
-            defaultModel = defaultModel.ifBlank { defaultModelFor(kind) },
-            fallbackPriority = providers.value.size
+            defaultModel = defaultModel.trim().ifBlank { defaultModelFor(kind) },
+            availableModels = mergedModels,
+            enabled = existing?.enabled ?: true,
+            fallbackPriority = existing?.fallbackPriority ?: providers.value.size,
+            oauthClientId = existing?.oauthClientId.orEmpty(),
+            oauthAuthEndpoint = existing?.oauthAuthEndpoint.orEmpty(),
+            oauthTokenEndpoint = existing?.oauthTokenEndpoint.orEmpty(),
+            oauthDeviceEndpoint = existing?.oauthDeviceEndpoint.orEmpty(),
+            oauthScopes = existing?.oauthScopes.orEmpty()
         )
         viewModelScope.launch {
-            repo.saveProvider(profile, apiKeyOrToken = apiKey.trim().ifBlank { null })
+            repo.saveProvider(
+                profile = profile,
+                apiKeys = cleanedKeys,
+                replaceKeys = replaceKeys
+            )
+            _credentialsVersion.value++
             if (_selectedProviderId.value == null) _selectedProviderId.value = profile.id
-            val note = if (validation.isCleartextNonLoopback) "Saved (Warning: non-loopback HTTP)" else "Provider saved to Keystore"
+            if (_selectedProviderId.value == profile.id && _selectedModelOverride.value == null) {
+                _selectedModelOverride.value = profile.defaultModel
+            }
+            val totalKeys = repo.getProviderKeyCount(profile)
+            val note = when {
+                validation.isCleartextNonLoopback -> "Saved (Warning: non-loopback HTTP)"
+                existing != null && totalKeys > 0 -> "Updated ($totalKeys key${if (totalKeys == 1) "" else "s"} in Keystore)"
+                existing != null -> "Provider updated"
+                totalKeys > 0 -> "Saved ($totalKeys key${if (totalKeys == 1) "" else "s"} in Keystore)"
+                else -> "Provider saved"
+            }
             showToast(note)
         }
         return null
+    }
+
+    suspend fun testAndFetchModelsDraft(
+        existingId: String?,
+        kind: ProviderKind,
+        baseUrl: String,
+        apiKeys: List<String>
+    ): ConnectionTestResult {
+        val validation = UrlPolicyValidator.validateEndpoint(baseUrl)
+        if (validation is UrlValidationResult.Invalid) {
+            return ConnectionTestResult(false, 0L, validation.reason)
+        }
+        val cleanUrl = (validation as UrlValidationResult.Valid).normalizedUrl
+        val existing = existingId?.let { id -> providers.value.firstOrNull { it.id == id } }
+        val enteredKeys = apiKeys
+            .flatMap { it.lines() }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val storedKeys = existing?.let { repo.getProviderKeys(it) }.orEmpty()
+        val candidateKeys = (enteredKeys + storedKeys).distinct()
+        val isLocal = kind == ProviderKind.OLLAMA || kind == ProviderKind.LM_STUDIO
+
+        if (candidateKeys.isEmpty()) {
+            val tempProfile = ProviderProfile(
+                id = existing?.id ?: "draft",
+                name = kind.displayName,
+                kind = kind,
+                authMode = if (isLocal) AuthMode.NONE_LOCAL else AuthMode.API_KEY,
+                baseUrl = cleanUrl,
+                defaultModel = defaultModelFor(kind)
+            )
+            return runCatching {
+                createLlmClient(tempProfile, null).testConnection()
+            }.getOrElse { err ->
+                ConnectionTestResult(false, 0L, err.message ?: "Connection failed")
+            }
+        }
+
+        var lastResult = ConnectionTestResult(false, 0L, "Connection failed")
+        for ((idx, key) in candidateKeys.withIndex()) {
+            val tempProfile = ProviderProfile(
+                id = existing?.id ?: "draft",
+                name = kind.displayName,
+                kind = kind,
+                authMode = AuthMode.API_KEY,
+                baseUrl = cleanUrl,
+                defaultModel = defaultModelFor(kind)
+            )
+            val result = runCatching {
+                createLlmClient(tempProfile, key).testConnection()
+            }.getOrElse { err ->
+                ConnectionTestResult(false, 0L, err.message ?: "Connection failed")
+            }
+            if (result.success) {
+                val suffix = if (candidateKeys.size > 1) " [key ${idx + 1}/${candidateKeys.size}]" else ""
+                return result.copy(message = "${result.message}$suffix")
+            }
+            lastResult = result
+        }
+        val suffix = if (candidateKeys.size > 1) " (all ${candidateKeys.size} keys failed)" else ""
+        return lastResult.copy(message = "${lastResult.message}$suffix")
     }
 
     fun startOAuthPkce(
@@ -404,6 +522,7 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
             }
             res.onSuccess { token ->
                 repo.saveProvider(pending.profile, apiKeyOrToken = token.accessToken, refreshToken = token.refreshToken)
+                _credentialsVersion.value++
                 if (_selectedProviderId.value == null) _selectedProviderId.value = pending.profile.id
                 showToast("Signed in to ${pending.profile.name} (stored in Keystore).")
             }.onFailure { err ->
@@ -451,6 +570,7 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
                     ).onSuccess { tok ->
                         _deviceCodeState.value = null
                         repo.saveProvider(profile, apiKeyOrToken = tok.accessToken, refreshToken = tok.refreshToken)
+                        _credentialsVersion.value++
                         showToast("Device code sign-in complete!")
                     }.onFailure { err ->
                         _deviceCodeState.value = null
@@ -467,8 +587,25 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testProvider(profile: ProviderProfile) {
         viewModelScope.launch {
-            val cred = repo.getProviderCredential(profile)
-            val result = createLlmClient(profile, cred).testConnection()
+            val keys = repo.getProviderKeys(profile)
+            val result = if (keys.isEmpty()) {
+                createLlmClient(profile, null).testConnection()
+            } else {
+                var last = ConnectionTestResult(false, 0L, "Connection failed")
+                var resolved: ConnectionTestResult? = null
+                for ((idx, key) in keys.withIndex()) {
+                    val res = createLlmClient(profile, key).testConnection()
+                    if (res.success) {
+                        val suffix = if (keys.size > 1) " [key ${idx + 1}/${keys.size}]" else ""
+                        resolved = res.copy(message = "${res.message}$suffix")
+                        break
+                    }
+                    last = res
+                }
+                resolved ?: last.copy(
+                    message = if (keys.size > 1) "${last.message} (all ${keys.size} keys failed)" else last.message
+                )
+            }
             _providerTestResults.value = _providerTestResults.value + (profile.id to result)
             if (result.models.isNotEmpty()) {
                 repo.saveProvider(profile.copy(availableModels = result.models.map(ModelInfo::id)))
@@ -492,11 +629,14 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteProvider(id: String) {
         viewModelScope.launch {
             repo.deleteProvider(id)
+            _credentialsVersion.value++
             if (_selectedProviderId.value == id) _selectedProviderId.value = null
         }
     }
 
     fun hasCredential(profile: ProviderProfile): Boolean = repo.hasProviderCredential(profile)
+
+    fun keyCountFor(profile: ProviderProfile): Int = repo.getProviderKeyCount(profile)
 
     fun saveAndSyncMcpServer(name: String, url: String, token: String): String? {
         val check = UrlPolicyValidator.validateEndpoint(url)
@@ -560,7 +700,8 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun defaultModelFor(kind: ProviderKind): String = when (kind) {
-        ProviderKind.OPENAI_COMPATIBLE -> "gpt-4o-mini"
+        ProviderKind.NVIDIA_NIM -> "nvidia/nemotron-3-ultra-550b-a55b"
+        ProviderKind.OPENAI, ProviderKind.OPENAI_COMPATIBLE -> "gpt-4o-mini"
         ProviderKind.ANTHROPIC -> "claude-sonnet-4-20250514"
         ProviderKind.GEMINI, ProviderKind.GOOGLE_OAUTH -> "gemini-2.5-flash"
         ProviderKind.OPENROUTER -> "anthropic/claude-3.5-sonnet"

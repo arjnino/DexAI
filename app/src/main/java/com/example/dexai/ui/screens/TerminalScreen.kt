@@ -53,11 +53,11 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.dexai.core.security.ControlTier
 import com.example.dexai.terminal.TerminalTabState
+import com.example.dexai.ui.tr
 import com.example.ui.theme.DangerRed
 
 @Composable
@@ -87,13 +87,20 @@ fun TerminalScreen(
 
     val clipboard = remember { context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
 
-    val copyAll = {
-        val all = activeTab?.lines?.joinToString("\n") { it.text }.orEmpty()
-        clipboard.setPrimaryClip(ClipData.newPlainText("DexAI Terminal", all))
+    val copyAll: () -> Unit = {
+        runCatching {
+            val all = activeTab?.lines?.joinToString("\n") { it.text }.orEmpty()
+            clipboard.setPrimaryClip(ClipData.newPlainText("DexAI Terminal", all))
+        }
     }
-    val paste = {
-        val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-        cmdInput += text
+    val paste: () -> Unit = {
+        runCatching {
+            val clip = clipboard.primaryClip
+            if (clip != null && clip.itemCount > 0) {
+                val text = clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                cmdInput += text
+            }
+        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -136,7 +143,7 @@ fun TerminalScreen(
                 onClick = onCreateTab,
                 modifier = Modifier.testTag("terminal_new_tab_button")
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.terminal_new_tab))
+                Icon(Icons.Rounded.Add, contentDescription = tr(R.string.terminal_new_tab))
             }
 
             if (activeTab != null) {
@@ -145,21 +152,21 @@ fun TerminalScreen(
                     onClick = { onToggleElevated(!activeTab.useElevatedTier) },
                     label = {
                         Text(
-                            if (activeTab.useElevatedTier) stringResource(R.string.terminal_elevated_badge, activeTier.level)
-                            else stringResource(R.string.terminal_sandbox_badge),
+                            if (activeTab.useElevatedTier) tr(R.string.terminal_elevated_badge, activeTier.level)
+                            else tr(R.string.terminal_sandbox_badge),
                             style = MaterialTheme.typography.labelSmall
                         )
                     }
                 )
             }
             IconButton(onClick = copyAll) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = stringResource(R.string.terminal_copy_all), modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.ContentCopy, contentDescription = tr(R.string.terminal_copy_all), modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = paste) {
-                Icon(Icons.Rounded.ContentPaste, contentDescription = stringResource(R.string.terminal_paste), modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.ContentPaste, contentDescription = tr(R.string.terminal_paste), modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = onClearActive) {
-                Icon(Icons.Rounded.DeleteSweep, contentDescription = stringResource(R.string.terminal_clear), modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.DeleteSweep, contentDescription = tr(R.string.terminal_clear), modifier = Modifier.size(18.dp))
             }
         }
 
@@ -208,9 +215,9 @@ fun TerminalScreen(
                 }
             }
             DropdownMenu(expanded = rightClickMenu, onDismissRequest = { rightClickMenu = false }) {
-                DropdownMenuItem(text = { Text(stringResource(R.string.terminal_copy_all)) }, onClick = { copyAll(); rightClickMenu = false })
-                DropdownMenuItem(text = { Text(stringResource(R.string.terminal_paste)) }, onClick = { paste(); rightClickMenu = false })
-                DropdownMenuItem(text = { Text(stringResource(R.string.terminal_clear)) }, onClick = { onClearActive(); rightClickMenu = false })
+                DropdownMenuItem(text = { Text(tr(R.string.terminal_copy_all)) }, onClick = { copyAll(); rightClickMenu = false })
+                DropdownMenuItem(text = { Text(tr(R.string.terminal_paste)) }, onClick = { paste(); rightClickMenu = false })
+                DropdownMenuItem(text = { Text(tr(R.string.terminal_clear)) }, onClick = { onClearActive(); rightClickMenu = false })
             }
         }
 
@@ -226,7 +233,7 @@ fun TerminalScreen(
                 value = cmdInput,
                 onValueChange = { cmdInput = it },
                 singleLine = true,
-                placeholder = { Text(stringResource(R.string.terminal_input_placeholder), style = MaterialTheme.typography.labelLarge) },
+                placeholder = { Text(tr(R.string.terminal_input_placeholder), style = MaterialTheme.typography.labelLarge) },
                 textStyle = MaterialTheme.typography.labelLarge,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
@@ -281,7 +288,7 @@ fun TerminalScreen(
                     .size(48.dp)
                     .testTag("terminal_run_button")
             ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = stringResource(R.string.terminal_run), tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Rounded.PlayArrow, contentDescription = tr(R.string.terminal_run), tint = MaterialTheme.colorScheme.primary)
             }
         }
     }

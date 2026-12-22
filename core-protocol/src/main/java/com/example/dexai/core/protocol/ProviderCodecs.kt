@@ -1,6 +1,9 @@
 package com.example.dexai.core.protocol
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -8,7 +11,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -30,9 +32,10 @@ private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
 fun createDefaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(20, TimeUnit.SECONDS)
-    .readTimeout(90, TimeUnit.SECONDS)
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(45, TimeUnit.SECONDS)
     .writeTimeout(30, TimeUnit.SECONDS)
+    .callTimeout(120, TimeUnit.SECONDS)
     .build()
 
 fun createLlmClient(
@@ -43,6 +46,18 @@ fun createLlmClient(
     ProviderKind.ANTHROPIC -> AnthropicClient(profile, credential, httpClient)
     ProviderKind.GEMINI, ProviderKind.GOOGLE_OAUTH -> GeminiRestClient(profile, credential, httpClient)
     else -> OpenAiCompatibleClient(profile, credential, httpClient)
+}
+
+private fun formatHttpError(code: Int, body: String): String {
+    val clean = body.take(400).trim()
+    val hint = when (code) {
+        401, 403 -> " (Check your API key or token permissions)"
+        404 -> " (Endpoint or model not found — verify Base URL and click Fetch Models)"
+        410 -> " (This model is deprecated/retired — click Fetch Models to pick an active model)"
+        429 -> " (Rate limited — wait a moment or try another model)"
+        else -> ""
+    }
+    return "HTTP $code$hint: $clean"
 }
 
 /**
@@ -112,9 +127,14 @@ class OpenAiCompatibleClient(
             }
         }
 
-        val payload = buildJsonObject {
+        fun buildPayload(includeStreamOptions: Boolean) = buildJsonObject {
             put("model", request.model)
             put("stream", true)
+            if (includeStreamOptions) {
+                put("stream_options", buildJsonObject {
+                    put("include_usage", true)
+                })
+            }
             put("max_tokens", request.maxTokens)
             put("temperature", request.temperature)
             put("messages", messagesJson)
@@ -134,89 +154,196 @@ class OpenAiCompatibleClient(
             }
         }
 
-        val httpReq = Request.Builder()
-            .url("${baseUrl()}/chat/completions")
-            .applyAuth()
-            .post(payload.toString().toRequestBody(JSON_MEDIA))
-            .build()
+        val currentJob = currentCoroutineContext()[Job]
+        var useStreamOptions = true
+        var attempt = 0
 
-        val call = httpClient.newCall(httpReq)
-        try {
-            val response = call.execute()
-            response.use { resp ->
-                if (!resp.isSuccessful) {
-                    val errBody = resp.body?.string()?.take(500).orEmpty()
-                    emit(LlmStreamEvent.Error("HTTP ${resp.code}: $errBody", resp.code))
-                    return@flow
-                }
-                val body = resp.body ?: run {
-                    emit(LlmStreamEvent.Error("Empty response body"))
-                    return@flow
-                }
-                val partialToolIds = mutableMapOf<Int, String>()
-                val partialToolNames = mutableMapOf<Int, String>()
-                val partialToolArgs = mutableMapOf<Int, StringBuilder>()
-                var inTokens = 0
-                var outTokens = 0
+        while (attempt < 2) {
+            attempt++
+            val httpReq = Request.Builder()
+                .url("${baseUrl()}/chat/completions")
+                .applyAuth()
+                .header("Accept", "text/event-stream, application/json")
+                .post(buildPayload(useStreamOptions).toString().toRequestBody(JSON_MEDIA))
+                .build()
 
-                BufferedReader(InputStreamReader(body.byteStream())).useLines { lines ->
-                    for (line in lines) {
-                        if (!line.startsWith("data:")) continue
-                        val data = line.removePrefix("data:").trim()
-                        if (data == "[DONE]") break
-                        val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: continue
-                        val usage = obj["usage"]?.jsonObject
-                        if (usage != null) {
-                            inTokens = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: inTokens
-                            outTokens = usage["completion_tokens"]?.jsonPrimitive?.intOrNull ?: outTokens
+            val call = httpClient.newCall(httpReq)
+            val cancelHandle = currentJob?.invokeOnCompletion { if (it != null) call.cancel() }
+            try {
+                val response = call.execute()
+                val shouldRetryWithoutStreamOptions = response.use { resp ->
+                    if (!resp.isSuccessful) {
+                        val errBody = resp.body?.string().orEmpty()
+                        if (resp.code == 400 && useStreamOptions && "stream_options" in errBody.lowercase()) {
+                            return@use true
                         }
-                        val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: continue
-                        val delta = choice["delta"]?.jsonObject ?: continue
-                        val text = delta["content"]?.jsonPrimitive?.contentOrNull
-                        if (!text.isNullOrEmpty()) {
-                            emit(LlmStreamEvent.TextDelta(text))
-                        }
-                        val toolCalls = delta["tool_calls"]?.jsonArray
-                        toolCalls?.forEach { elem ->
-                            val tc = elem.jsonObject
-                            val idx = tc["index"]?.jsonPrimitive?.intOrNull ?: 0
-                            tc["id"]?.jsonPrimitive?.contentOrNull?.let { partialToolIds[idx] = it }
-                            val fn = tc["function"]?.jsonObject
-                            fn?.get("name")?.jsonPrimitive?.contentOrNull?.let {
-                                partialToolNames[idx] = (partialToolNames[idx] ?: "") + it
+                        emit(LlmStreamEvent.Error(formatHttpError(resp.code, errBody), resp.code))
+                        return@flow
+                    }
+                    val body = resp.body ?: run {
+                        emit(LlmStreamEvent.Error("Empty response body"))
+                        return@flow
+                    }
+
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                    val isLikelySse = "text/event-stream" in contentType
+
+                    val partialToolIds = mutableMapOf<Int, String>()
+                    val partialToolNames = mutableMapOf<Int, String>()
+                    val partialToolArgs = mutableMapOf<Int, StringBuilder>()
+                    var inTokens = 0
+                    var outTokens = 0
+                    var sawSseData = false
+                    var sawAnyContent = false
+                    val rawBuffer = if (!isLikelySse) StringBuilder() else null
+
+                    BufferedReader(InputStreamReader(body.byteStream())).useLines { lines ->
+                        for (line in lines) {
+                            if (currentJob?.isCancelled == true) {
+                                call.cancel()
+                                throw CancellationException("Cancelled")
                             }
-                            fn?.get("arguments")?.jsonPrimitive?.contentOrNull?.let {
-                                partialToolArgs.getOrPut(idx) { StringBuilder() }.append(it)
+                            if (!line.startsWith("data:")) {
+                                if (rawBuffer != null && rawBuffer.length < 256_000) {
+                                    rawBuffer.append(line).append('\n')
+                                }
+                                continue
+                            }
+                            sawSseData = true
+                            val data = line.removePrefix("data:").trim()
+                            if (data == "[DONE]") break
+                            val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: continue
+                            val errObj = obj["error"]?.jsonObject
+                            if (errObj != null) {
+                                val msg = errObj["message"]?.jsonPrimitive?.contentOrNull ?: errObj.toString()
+                                emit(LlmStreamEvent.Error("Provider stream error: $msg"))
+                                return@flow
+                            }
+                            val usage = obj["usage"]?.jsonObject
+                            if (usage != null) {
+                                inTokens = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: inTokens
+                                outTokens = usage["completion_tokens"]?.jsonPrimitive?.intOrNull ?: outTokens
+                            }
+                            val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: continue
+                            val delta = choice["delta"]?.jsonObject ?: choice["message"]?.jsonObject ?: continue
+                            val reasoning = delta["reasoning_content"]?.jsonPrimitive?.contentOrNull
+                                ?: delta["reasoning"]?.jsonPrimitive?.contentOrNull
+                            if (!reasoning.isNullOrEmpty()) {
+                                sawAnyContent = true
+                                emit(LlmStreamEvent.ReasoningDelta(reasoning))
+                            }
+                            val text = delta["content"]?.jsonPrimitive?.contentOrNull
+                            if (!text.isNullOrEmpty()) {
+                                sawAnyContent = true
+                                emit(LlmStreamEvent.TextDelta(text))
+                            }
+                            val toolCalls = delta["tool_calls"]?.jsonArray
+                            toolCalls?.forEach { elem ->
+                                sawAnyContent = true
+                                val tc = elem.jsonObject
+                                val idx = tc["index"]?.jsonPrimitive?.intOrNull ?: 0
+                                tc["id"]?.jsonPrimitive?.contentOrNull?.let { partialToolIds[idx] = it }
+                                val fn = tc["function"]?.jsonObject
+                                fn?.get("name")?.jsonPrimitive?.contentOrNull?.let {
+                                    partialToolNames[idx] = (partialToolNames[idx] ?: "") + it
+                                }
+                                fn?.get("arguments")?.jsonPrimitive?.contentOrNull?.let {
+                                    partialToolArgs.getOrPut(idx) { StringBuilder() }.append(it)
+                                }
                             }
                         }
                     }
-                }
-                partialToolNames.keys.sorted().forEach { idx ->
-                    emit(
-                        LlmStreamEvent.ToolCallReady(
-                            ToolCallRequest(
-                                id = partialToolIds[idx] ?: "call_${UUID.randomUUID().toString().take(8)}",
-                                name = partialToolNames[idx].orEmpty(),
-                                argumentsJson = partialToolArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}"
+
+                    // Fallback: server returned non-SSE standard JSON body
+                    if (!sawSseData && rawBuffer != null && rawBuffer.isNotBlank()) {
+                        val root = runCatching { json.parseToJsonElement(rawBuffer.toString().trim()).jsonObject }.getOrNull()
+                        if (root != null) {
+                            val errObj = root["error"]?.jsonObject
+                            if (errObj != null) {
+                                val msg = errObj["message"]?.jsonPrimitive?.contentOrNull ?: errObj.toString()
+                                emit(LlmStreamEvent.Error("Provider error: $msg"))
+                                return@flow
+                            }
+                            val usage = root["usage"]?.jsonObject
+                            if (usage != null) {
+                                inTokens = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: inTokens
+                                outTokens = usage["completion_tokens"]?.jsonPrimitive?.intOrNull ?: outTokens
+                            }
+                            val msg = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
+                            val reasoning = msg?.get("reasoning_content")?.jsonPrimitive?.contentOrNull
+                                ?: msg?.get("reasoning")?.jsonPrimitive?.contentOrNull
+                            if (!reasoning.isNullOrEmpty()) {
+                                sawAnyContent = true
+                                emit(LlmStreamEvent.ReasoningDelta(reasoning))
+                            }
+                            val text = msg?.get("content")?.jsonPrimitive?.contentOrNull
+                            if (!text.isNullOrEmpty()) {
+                                sawAnyContent = true
+                                emit(LlmStreamEvent.TextDelta(text))
+                            }
+                            msg?.get("tool_calls")?.jsonArray?.forEachIndexed { idx, elem ->
+                                sawAnyContent = true
+                                val tc = elem.jsonObject
+                                val fn = tc["function"]?.jsonObject
+                                val name = fn?.get("name")?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
+                                partialToolIds[idx] = tc["id"]?.jsonPrimitive?.contentOrNull
+                                    ?: "call_${UUID.randomUUID().toString().take(8)}"
+                                partialToolNames[idx] = name
+                                partialToolArgs[idx] = StringBuilder(fn["arguments"]?.jsonPrimitive?.contentOrNull ?: "{}")
+                            }
+                        } else {
+                            emit(LlmStreamEvent.Error("Unexpected non-SSE response: ${rawBuffer.toString().take(240)}"))
+                            return@flow
+                        }
+                    }
+
+                    partialToolNames.keys.sorted().forEach { idx ->
+                        emit(
+                            LlmStreamEvent.ToolCallReady(
+                                ToolCallRequest(
+                                    id = partialToolIds[idx] ?: "call_${UUID.randomUUID().toString().take(8)}",
+                                    name = partialToolNames[idx].orEmpty(),
+                                    argumentsJson = partialToolArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}"
+                                )
                             )
                         )
-                    )
-                }
-                if (inTokens > 0 || outTokens > 0) {
-                    emit(
-                        LlmStreamEvent.UsageUpdate(
-                            TokenUsage(
-                                inputTokens = inTokens,
-                                outputTokens = outTokens,
-                                estimatedCostUsd = TokenCostEstimator.estimate(request.model, inTokens, outTokens, profile.kind)
+                    }
+                    if (inTokens > 0 || outTokens > 0) {
+                        emit(
+                            LlmStreamEvent.UsageUpdate(
+                                TokenUsage(
+                                    inputTokens = inTokens,
+                                    outputTokens = outTokens,
+                                    estimatedCostUsd = TokenCostEstimator.estimate(request.model, inTokens, outTokens, profile.kind)
+                                )
                             )
                         )
-                    )
+                    }
+                    if (!sawAnyContent && !sawSseData) {
+                        emit(LlmStreamEvent.Error("Empty response stream from ${profile.name}"))
+                        return@flow
+                    }
+                    emit(LlmStreamEvent.Completed("stop"))
+                    false
                 }
-                emit(LlmStreamEvent.Completed("stop"))
+                if (shouldRetryWithoutStreamOptions) {
+                    useStreamOptions = false
+                    continue
+                }
+                return@flow
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val msg = if (t is java.net.SocketTimeoutException) {
+                    "Timed out waiting for ${profile.name} (${request.model}). Model may be overloaded or very slow."
+                } else {
+                    t.message ?: "Network error"
+                }
+                emit(LlmStreamEvent.Error(msg))
+                return@flow
+            } finally {
+                cancelHandle?.dispose()
             }
-        } catch (t: Throwable) {
-            emit(LlmStreamEvent.Error(t.message ?: "Network error"))
         }
     }.flowOn(Dispatchers.IO)
 
@@ -348,11 +475,14 @@ class AnthropicClient(
             .post(payload.toString().toRequestBody(JSON_MEDIA))
             .build()
 
+        val currentJob = currentCoroutineContext()[Job]
+        val call = httpClient.newCall(httpReq)
+        val cancelHandle = currentJob?.invokeOnCompletion { if (it != null) call.cancel() }
         try {
-            httpClient.newCall(httpReq).execute().use { resp ->
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    val err = resp.body?.string()?.take(500).orEmpty()
-                    emit(LlmStreamEvent.Error("HTTP ${resp.code}: $err", resp.code))
+                    val err = resp.body?.string().orEmpty()
+                    emit(LlmStreamEvent.Error(formatHttpError(resp.code, err), resp.code))
                     return@flow
                 }
                 val body = resp.body ?: run {
@@ -428,8 +558,12 @@ class AnthropicClient(
                 )
                 emit(LlmStreamEvent.Completed("stop"))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             emit(LlmStreamEvent.Error(t.message ?: "Anthropic request failed"))
+        } finally {
+            cancelHandle?.dispose()
         }
     }.flowOn(Dispatchers.IO)
 
@@ -558,11 +692,14 @@ class GeminiRestClient(
             .post(payload.toString().toRequestBody(JSON_MEDIA))
             .build()
 
+        val currentJob = currentCoroutineContext()[Job]
+        val call = httpClient.newCall(httpReq)
+        val cancelHandle = currentJob?.invokeOnCompletion { if (it != null) call.cancel() }
         try {
-            httpClient.newCall(httpReq).execute().use { resp ->
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    val err = resp.body?.string()?.take(500).orEmpty()
-                    emit(LlmStreamEvent.Error("HTTP ${resp.code}: $err", resp.code))
+                    val err = resp.body?.string().orEmpty()
+                    emit(LlmStreamEvent.Error(formatHttpError(resp.code, err), resp.code))
                     return@flow
                 }
                 val body = resp.body ?: run {
@@ -613,8 +750,12 @@ class GeminiRestClient(
                 )
                 emit(LlmStreamEvent.Completed("stop"))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             emit(LlmStreamEvent.Error(t.message ?: "Gemini request failed"))
+        } finally {
+            cancelHandle?.dispose()
         }
     }.flowOn(Dispatchers.IO)
 

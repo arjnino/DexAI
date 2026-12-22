@@ -58,37 +58,50 @@ class DisplayTargetManager(context: Context) {
 
     init {
         refresh()
-        displayManager.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        runCatching {
+            displayManager.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        }
     }
 
     fun refresh() {
-        val list = displayManager.displays.map { d ->
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            d.getRealMetrics(metrics)
-            val isDefault = d.displayId == Display.DEFAULT_DISPLAY
-            val state = when (d.state) {
-                Display.STATE_ON -> "ON"
-                Display.STATE_OFF -> "OFF"
-                Display.STATE_DOZE -> "DOZE"
-                Display.STATE_DOZE_SUSPEND -> "DOZE_SUSPEND"
-                else -> "STATE_${d.state}"
-            }
-            val lowerName = d.name.orEmpty().lowercase()
-            val likelyDex = !isDefault || "dex" in lowerName || "desktop" in lowerName || "hdmi" in lowerName
-            TargetDisplay(
-                displayId = d.displayId,
-                name = d.name ?: if (isDefault) "Built-in Screen" else "Display ${d.displayId}",
-                widthPx = metrics.widthPixels,
-                heightPx = metrics.heightPixels,
-                densityDpi = metrics.densityDpi,
-                refreshRateHz = d.refreshRate,
-                rotation = d.rotation,
-                isDefaultPhone = isDefault,
-                isLikelyDexOrExternal = likelyDex,
-                stateLabel = state
-            )
-        }.sortedBy { it.displayId }
+        val list = runCatching {
+            displayManager.displays
+                .filterNotNull()
+                .mapNotNull { d ->
+                    runCatching {
+                        val metrics = DisplayMetrics()
+                        @Suppress("DEPRECATION")
+                        d.getRealMetrics(metrics)
+                        val isDefault = d.displayId == Display.DEFAULT_DISPLAY
+                        val state = when (d.state) {
+                            Display.STATE_ON -> "ON"
+                            Display.STATE_OFF -> "OFF"
+                            Display.STATE_DOZE -> "DOZE"
+                            Display.STATE_DOZE_SUSPEND -> "DOZE_SUSPEND"
+                            else -> "STATE_${d.state}"
+                        }
+                        val safeName = d.name?.takeIf { it.isNotBlank() }
+                            ?: if (isDefault) "Built-in Screen" else "Display ${d.displayId}"
+                        val lowerName = safeName.lowercase()
+                        val likelyDex = !isDefault || "dex" in lowerName || "desktop" in lowerName || "hdmi" in lowerName
+                        val safeHz = d.refreshRate.takeIf { it.isFinite() && it > 0f } ?: 60f
+                        TargetDisplay(
+                            displayId = d.displayId,
+                            name = safeName,
+                            widthPx = metrics.widthPixels.coerceAtLeast(1),
+                            heightPx = metrics.heightPixels.coerceAtLeast(1),
+                            densityDpi = metrics.densityDpi.coerceAtLeast(120),
+                            refreshRateHz = safeHz,
+                            rotation = d.rotation,
+                            isDefaultPhone = isDefault,
+                            isLikelyDexOrExternal = likelyDex,
+                            stateLabel = state
+                        )
+                    }.getOrNull()
+                }
+                .distinctBy { it.displayId }
+                .sortedBy { it.displayId }
+        }.getOrDefault(emptyList())
 
         _displays.value = if (list.isEmpty()) {
             listOf(

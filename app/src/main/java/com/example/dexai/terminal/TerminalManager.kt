@@ -41,15 +41,40 @@ object WorkspaceShellExecutor {
             }
 
             runCatching {
-                val pb = ProcessBuilder("/system/bin/sh", "-c", trimmed)
+                val shellBin = if (File("/system/bin/sh").exists()) "/system/bin/sh" else "/bin/sh"
+                val pb = ProcessBuilder(shellBin, "-c", trimmed)
                     .directory(currentCwd)
                     .redirectErrorStream(true)
                 pb.environment()["HOME"] = workspaceRoot.absolutePath
                 pb.environment()["WORKSPACE"] = workspaceRoot.absolutePath
                 val proc = pb.start()
-                val raw = proc.inputStream.bufferedReader().use { it.readText() }
-                val exit = proc.waitFor()
-                ShellResult(exit, ansiRegex.replace(raw, "").trimEnd(), currentCwd)
+                val rawBuffer = StringBuilder()
+                val readerThread = Thread {
+                    runCatching {
+                        proc.inputStream.bufferedReader().use { r ->
+                            val buf = CharArray(4096)
+                            while (rawBuffer.length < 64_000) {
+                                val n = r.read(buf)
+                                if (n == -1) break
+                                rawBuffer.append(buf, 0, n)
+                            }
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+                val finished = proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    readerThread.join(300)
+                    val partial = ansiRegex.replace(rawBuffer.toString(), "").trimEnd()
+                    return@withContext ShellResult(
+                        124,
+                        if (partial.isBlank()) "Command timed out after 15s." else "$partial\n[timed out after 15s]",
+                        currentCwd
+                    )
+                }
+                readerThread.join(500)
+                val exit = proc.exitValue()
+                ShellResult(exit, ansiRegex.replace(rawBuffer.toString(), "").trimEnd(), currentCwd)
             }.getOrElse { err ->
                 ShellResult(1, "Shell error: ${err.message}", currentCwd)
             }

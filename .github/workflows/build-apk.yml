@@ -28,6 +28,20 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
+      - name: Inject NVIDIA NIM secrets into .env
+        env:
+          nvidia1: ${{ secrets.nvidia1 }}
+          nvidia2: ${{ secrets.nvidia2 }}
+          nvidia3: ${{ secrets.nvidia3 }}
+        run: |
+          : > .env
+          for var in nvidia1 nvidia2 nvidia3; do
+            val="${!var}"
+            if [ -n "$val" ]; then
+              printf '%s=%s\n' "$var" "$val" >> .env
+            fi
+          done
+
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
 

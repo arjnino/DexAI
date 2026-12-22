@@ -22,6 +22,15 @@ workflows:
           fi
       - name: Make gradlew executable
         script: chmod +x ./gradlew
+      - name: Inject NVIDIA NIM secrets into .env
+        script: |
+          : > .env
+          for var in nvidia1 nvidia2 nvidia3; do
+            eval "val=\${$var:-}"
+            if [ -n "$val" ]; then
+              printf '%s=%s\n' "$var" "$val" >> .env
+            fi
+          done
       - name: Build Debug APK
         script: ./gradlew :app:assembleDebug --no-daemon
     artifacts:

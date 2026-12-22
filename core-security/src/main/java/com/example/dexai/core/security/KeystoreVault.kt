@@ -11,10 +11,21 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
+ * Minimal encrypted secret storage contract implemented by [KeystoreVault].
+ */
+interface SecretStore {
+    fun putSecret(slotKey: String, plaintext: String)
+    fun getSecret(slotKey: String): String?
+    fun hasSecret(slotKey: String): Boolean
+    fun removeSecret(slotKey: String)
+    fun clearAll()
+}
+
+/**
  * Hardware/Android Keystore-backed AES-256-GCM vault for API keys and OAuth tokens.
  * Plaintext secrets are never written to Room, logs, or unencrypted preferences.
  */
-class KeystoreVault(context: Context) {
+class KeystoreVault(context: Context) : SecretStore {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -46,7 +57,8 @@ class KeystoreVault(context: Context) {
         return entry.secretKey
     }
 
-    fun putSecret(slotKey: String, plaintext: String) {
+    @Synchronized
+    override fun putSecret(slotKey: String, plaintext: String) {
         if (plaintext.isBlank()) {
             removeSecret(slotKey)
             return
@@ -63,7 +75,8 @@ class KeystoreVault(context: Context) {
         prefs.edit().putString(slotKey, encoded).apply()
     }
 
-    fun getSecret(slotKey: String): String? {
+    @Synchronized
+    override fun getSecret(slotKey: String): String? {
         val encoded = prefs.getString(slotKey, null) ?: return null
         return runCatching {
             val combined = Base64.decode(encoded, Base64.NO_WRAP)
@@ -78,13 +91,16 @@ class KeystoreVault(context: Context) {
         }.getOrNull()
     }
 
-    fun hasSecret(slotKey: String): Boolean = prefs.contains(slotKey)
+    @Synchronized
+    override fun hasSecret(slotKey: String): Boolean = prefs.contains(slotKey)
 
-    fun removeSecret(slotKey: String) {
+    @Synchronized
+    override fun removeSecret(slotKey: String) {
         prefs.edit().remove(slotKey).apply()
     }
 
-    fun clearAll() {
+    @Synchronized
+    override fun clearAll() {
         prefs.edit().clear().apply()
     }
 
@@ -96,6 +112,7 @@ class KeystoreVault(context: Context) {
         private const val PREFS_NAME = "dexai_keystore_vault"
 
         fun providerApiKeySlot(providerId: String): String = "provider_key_$providerId"
+        fun providerApiKeysSlot(providerId: String): String = "provider_keys_$providerId"
         fun providerAccessTokenSlot(providerId: String): String = "provider_access_$providerId"
         fun providerRefreshTokenSlot(providerId: String): String = "provider_refresh_$providerId"
         fun mcpAuthTokenSlot(serverId: String): String = "mcp_token_$serverId"

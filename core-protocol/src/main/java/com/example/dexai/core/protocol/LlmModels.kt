@@ -6,6 +6,8 @@ import kotlinx.serialization.json.JsonObject
 
 @Serializable
 enum class ProviderKind(val displayName: String, val defaultBaseUrl: String, val supportsOAuth: Boolean = false) {
+    NVIDIA_NIM("NVIDIA NIM", "https://integrate.api.nvidia.com/v1"),
+    OPENAI("OpenAI", "https://api.openai.com/v1"),
     OPENAI_COMPATIBLE("OpenAI-Compatible", "https://api.openai.com/v1"),
     ANTHROPIC("Anthropic", "https://api.anthropic.com/v1"),
     GEMINI("Gemini", "https://generativelanguage.googleapis.com/v1beta"),
@@ -105,6 +107,7 @@ data class LlmRequest(
 
 sealed interface LlmStreamEvent {
     data class TextDelta(val text: String) : LlmStreamEvent
+    data class ReasoningDelta(val text: String) : LlmStreamEvent
     data class ToolCallReady(val toolCall: ToolCallRequest) : LlmStreamEvent
     data class UsageUpdate(val usage: TokenUsage) : LlmStreamEvent
     data class Completed(val stopReason: String) : LlmStreamEvent
@@ -145,4 +148,34 @@ object TokenCostEstimator {
         }
         return (inputTokens / 1_000_000.0) * inPer1M + (outputTokens / 1_000_000.0) * outPer1M
     }
+
+    fun approxTokens(text: String): Int = if (text.isBlank()) 0 else (text.length / 4).coerceAtLeast(1)
+}
+
+/**
+ * Filters fetched provider model lists down to chat-capable models by default,
+ * hiding embeddings, rerankers, detectors, safety guards, OCR, speech, and image models.
+ */
+object ModelFilter {
+    private val nonChatKeywords = listOf(
+        "embed", "embedding", "rerank", "bge-", "e5-", "arctic-embed",
+        "detector", "guard", "shield", "moderation", "content-safety", "safety",
+        "synthetic-video", "gliner", "pii", "decision", "decider", "calibration",
+        "translate", "nvclip", "reward", "parse", "ocr", "table-extract",
+        "graphic-elements", "page-elements", "whisper", "asr", "tts",
+        "audio-transcrib", "speech", "riva", "diffusion", "sdxl", "flux",
+        "imagen", "dall-e", "stable-diffusion", "video", "cosmos-predict",
+        "clip", "siglip", "streampetr", "bevformer", "grounding-dino",
+        "sam2", "alphafold", "boltz", "evo2", "protein", "esm2",
+        "diffdock", "molmim", "genmol", "msa-search", "rfdiffusion",
+        "aqa", "imagen-", "veo-", "lyria", "text-embedding"
+    )
+
+    fun isLikelyChatModel(modelId: String): Boolean {
+        val m = modelId.lowercase()
+        return nonChatKeywords.none { it in m }
+    }
+
+    fun filterChatModels(models: List<String>, chatOnly: Boolean): List<String> =
+        if (chatOnly) models.filter(::isLikelyChatModel) else models
 }

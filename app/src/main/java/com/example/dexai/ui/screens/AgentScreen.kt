@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,11 +28,13 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
@@ -62,15 +65,16 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.dexai.agent.AgentRuntimeState
 import com.example.dexai.agent.PendingConfirmation
+import com.example.dexai.core.protocol.ModelFilter
 import com.example.dexai.core.protocol.ProviderProfile
 import com.example.dexai.data.MessageEntity
 import com.example.dexai.data.SessionEntity
+import com.example.dexai.ui.tr
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.WarningAmber
 
@@ -80,6 +84,7 @@ fun AgentScreen(
     activeSessionId: String?,
     messages: List<MessageEntity>,
     providers: List<ProviderProfile>,
+    hasUsableProvider: Boolean = providers.isNotEmpty(),
     selectedProviderId: String?,
     selectedModelOverride: String?,
     agentState: AgentRuntimeState,
@@ -96,7 +101,8 @@ fun AgentScreen(
     val context = LocalContext.current
     var inputText by remember { mutableStateOf("") }
     var showHistory by remember { mutableStateOf(false) }
-    var showModelMenu by remember { mutableStateOf(false) }
+    var showModelDialog by remember { mutableStateOf(false) }
+    var confirmDeleteSession by remember { mutableStateOf<SessionEntity?>(null) }
     val listState = rememberLazyListState()
 
     val activeSession = sessions.firstOrNull { it.id == activeSessionId }
@@ -115,12 +121,53 @@ fun AgentScreen(
         )
     }
 
+    confirmDeleteSession?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteSession = null },
+            icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = DangerRed) },
+            title = { Text(tr(R.string.confirm_delete_session_title)) },
+            text = { Text(tr(R.string.confirm_delete_session_body, target.title)) },
+            dismissButton = {
+                OutlinedButton(onClick = { confirmDeleteSession = null }) {
+                    Text(tr(R.string.wizard_cancel))
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteSession(target.id)
+                        confirmDeleteSession = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
+                ) {
+                    Text(tr(R.string.confirm_delete_action))
+                }
+            }
+        )
+    }
+
+    if (showModelDialog) {
+        ModelPickerDialog(
+            providers = providers,
+            selectedProviderId = selectedProviderId,
+            selectedModelOverride = selectedModelOverride,
+            onSelect = { pid, m ->
+                onSelectProviderModel(pid, m)
+                showModelDialog = false
+            },
+            onDismiss = { showModelDialog = false }
+        )
+    }
+
     if (showHistory) {
         AlertDialog(
             onDismissRequest = { showHistory = false },
-            title = { Text(stringResource(R.string.agent_history)) },
+            title = { Text(tr(R.string.agent_history)) },
             text = {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.heightIn(max = 380.dp)
+                ) {
                     items(sessions, key = { it.id }) { s ->
                         Surface(
                             onClick = {
@@ -150,10 +197,10 @@ fun AgentScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = { onDeleteSession(s.id) }) {
+                                IconButton(onClick = { confirmDeleteSession = s }) {
                                     Icon(
                                         Icons.Rounded.DeleteOutline,
-                                        contentDescription = stringResource(R.string.agent_delete_session),
+                                        contentDescription = tr(R.string.agent_delete_session),
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -169,25 +216,25 @@ fun AgentScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Session bar + per-task model selector + token/cost counter
+        // Session bar + per-task model selector
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             IconButton(
                 onClick = { showHistory = true },
                 modifier = Modifier.testTag("history_button")
             ) {
-                Icon(Icons.Rounded.History, contentDescription = stringResource(R.string.agent_history))
+                Icon(Icons.Rounded.History, contentDescription = tr(R.string.agent_history))
             }
             IconButton(
                 onClick = onNewSession,
                 modifier = Modifier.testTag("new_session_button")
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.agent_new_session))
+                Icon(Icons.Rounded.Add, contentDescription = tr(R.string.agent_new_session))
             }
 
             Box(modifier = Modifier.weight(1f)) {
@@ -198,7 +245,7 @@ fun AgentScreen(
                 FilterChip(
                     selected = activeProvider != null,
                     onClick = {
-                        if (providers.isEmpty()) onOpenProviders() else showModelMenu = true
+                        if (providers.isEmpty()) onOpenProviders() else showModelDialog = true
                     },
                     leadingIcon = {
                         Icon(Icons.Rounded.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -208,27 +255,13 @@ fun AgentScreen(
                     },
                     modifier = Modifier.testTag("model_selector_chip")
                 )
-                DropdownMenu(expanded = showModelMenu, onDismissRequest = { showModelMenu = false }) {
-                    providers.forEach { p ->
-                        val models = (listOf(p.defaultModel) + p.availableModels).distinct().take(10)
-                        models.forEach { m ->
-                            DropdownMenuItem(
-                                text = { Text("${p.name} • $m", style = MaterialTheme.typography.labelLarge) },
-                                onClick = {
-                                    onSelectProviderModel(p.id, m)
-                                    showModelMenu = false
-                                }
-                            )
-                        }
-                    }
-                }
             }
         }
 
         // Token & cost readout
         if (activeSession != null) {
             Text(
-                text = stringResource(
+                text = tr(
                     R.string.agent_tokens_cost,
                     activeSession.inputTokens,
                     activeSession.outputTokens,
@@ -240,8 +273,8 @@ fun AgentScreen(
             )
         }
 
-        // No-provider guidance banner
-        if (providers.isEmpty()) {
+        // No-provider or missing-API-key guidance banner
+        if (!hasUsableProvider) {
             Surface(
                 onClick = onOpenProviders,
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
@@ -259,7 +292,7 @@ fun AgentScreen(
                 ) {
                     Icon(Icons.Rounded.Warning, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(20.dp))
                     Text(
-                        text = stringResource(R.string.agent_no_provider_banner),
+                        text = tr(if (providers.isEmpty()) R.string.agent_no_provider_banner else R.string.agent_no_key_banner),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -277,7 +310,7 @@ fun AgentScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.agent_parallel_subtasks),
+                    text = tr(R.string.agent_parallel_subtasks),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.align(Alignment.CenterVertically)
@@ -326,12 +359,12 @@ fun AgentScreen(
                         }
                     }
                     Text(
-                        text = stringResource(R.string.agent_empty_title),
+                        text = tr(R.string.agent_empty_title),
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = stringResource(R.string.agent_empty_subtitle),
+                        text = tr(R.string.agent_empty_subtitle),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -358,13 +391,21 @@ fun AgentScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(messages, key = { it.id }) { msg ->
+                    val isActiveStream = agentState.isRunning && msg.statusTag == "STREAMING" && msg.id == messages.lastOrNull()?.id
                     MessageCard(
                         msg = msg,
+                        streamingHint = if (isActiveStream) {
+                            val detail = agentState.phaseDetail.ifBlank { "Waiting for model…" }
+                            if (agentState.elapsedSeconds > 0) "$detail • ${agentState.elapsedSeconds}s" else detail
+                        } else null,
                         onCopy = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("DexAI", msg.content))
+                            runCatching {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("DexAI", msg.content))
+                            }
                         },
-                        onRerun = { onSendPrompt(msg.content) }
+                        onRerun = { onSendPrompt(msg.content) },
+                        onOpenProviders = onOpenProviders
                     )
                 }
             }
@@ -379,14 +420,14 @@ fun AgentScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    placeholder = { Text(stringResource(R.string.agent_prompt_placeholder), style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text(tr(R.string.agent_prompt_placeholder), style = MaterialTheme.typography.bodyMedium) },
                     maxLines = 4,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
@@ -416,7 +457,7 @@ fun AgentScreen(
                 ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = stringResource(R.string.agent_send)
+                        contentDescription = tr(R.string.agent_send)
                     )
                 }
             }
@@ -425,17 +466,105 @@ fun AgentScreen(
 }
 
 @Composable
+private fun ModelPickerDialog(
+    providers: List<ProviderProfile>,
+    selectedProviderId: String?,
+    selectedModelOverride: String?,
+    onSelect: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var chatOnly by remember { mutableStateOf(true) }
+    var search by remember { mutableStateOf("") }
+
+    val entries = remember(providers, chatOnly, search) {
+        val q = search.trim().lowercase()
+        providers.flatMap { p ->
+            val raw = (listOf(p.defaultModel) + p.availableModels).distinct()
+            val filtered = ModelFilter.filterChatModels(raw, chatOnly)
+                .let { list -> if (p.defaultModel !in list) listOf(p.defaultModel) + list else list }
+                .filter { q.isEmpty() || q in it.lowercase() || q in p.name.lowercase() }
+            filtered.map { m -> p to m }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Select Provider & Model") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = chatOnly,
+                        onClick = { chatOnly = true },
+                        label = { Text(tr(R.string.models_chat_only), style = MaterialTheme.typography.labelSmall) }
+                    )
+                    FilterChip(
+                        selected = !chatOnly,
+                        onClick = { chatOnly = false },
+                        label = { Text(tr(R.string.models_show_all), style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text(tr(R.string.models_search_hint), style = MaterialTheme.typography.labelSmall) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(entries, key = { "${it.first.id}:${it.second}" }) { (p, m) ->
+                        val active = p.id == selectedProviderId && (selectedModelOverride ?: p.defaultModel) == m
+                        Surface(
+                            onClick = { onSelect(p.id, m) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Text(
+                                    text = m,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = p.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            OutlinedButton(onClick = onDismiss) { Text(tr(R.string.wizard_cancel)) }
+        }
+    )
+}
+
+@Composable
 private fun MessageCard(
     msg: MessageEntity,
+    streamingHint: String? = null,
     onCopy: () -> Unit,
-    onRerun: () -> Unit
+    onRerun: () -> Unit,
+    onOpenProviders: () -> Unit = {}
 ) {
     var contextMenuOpen by remember { mutableStateOf(false) }
 
-    val (bg, border, labelColor) = when (msg.role) {
-        "USER" -> Triple(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), MaterialTheme.colorScheme.onPrimaryContainer)
-        "TOOL" -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.primary)
-        "PLAN" -> Triple(MaterialTheme.colorScheme.surface, WarningAmber.copy(alpha = 0.45f), WarningAmber)
+    val (bg, border, labelColor) = when {
+        msg.statusTag == "ERROR" -> Triple(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f), DangerRed.copy(alpha = 0.6f), DangerRed)
+        msg.statusTag == "NO_PROVIDER" -> Triple(MaterialTheme.colorScheme.surface, WarningAmber.copy(alpha = 0.7f), WarningAmber)
+        msg.role == "USER" -> Triple(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), MaterialTheme.colorScheme.onPrimaryContainer)
+        msg.role == "TOOL" -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.primary)
+        msg.role == "PLAN" -> Triple(MaterialTheme.colorScheme.surface, WarningAmber.copy(alpha = 0.45f), WarningAmber)
         else -> Triple(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.secondary)
     }
 
@@ -489,21 +618,50 @@ private fun MessageCard(
                         )
                     }
                 }
-                Text(
-                    text = msg.content.ifBlank { "…" },
-                    style = if (msg.role == "TOOL") MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                if (msg.content.isBlank() && streamingHint != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = streamingHint,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Text(
+                        text = msg.content.ifBlank { "…" },
+                        style = if (msg.role == "TOOL") MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (streamingHint != null) {
+                        Text(
+                            text = streamingHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = WarningAmber
+                        )
+                    }
+                    if (msg.statusTag == "NO_PROVIDER") {
+                        OutlinedButton(
+                            onClick = onOpenProviders,
+                            modifier = Modifier.testTag("msg_open_providers_button")
+                        ) {
+                            Text(tr(R.string.agent_open_providers_btn))
+                        }
+                    }
+                }
             }
         }
         DropdownMenu(expanded = contextMenuOpen, onDismissRequest = { contextMenuOpen = false }) {
             DropdownMenuItem(
-                text = { Text(stringResource(R.string.agent_copy_msg)) },
+                text = { Text(tr(R.string.agent_copy_msg)) },
                 onClick = { onCopy(); contextMenuOpen = false }
             )
             if (msg.role == "USER") {
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.agent_rerun_msg)) },
+                    text = { Text(tr(R.string.agent_rerun_msg)) },
                     onClick = { onRerun(); contextMenuOpen = false }
                 )
             }
@@ -520,7 +678,7 @@ private fun RiskConfirmationDialog(
     AlertDialog(
         onDismissRequest = onDeny,
         icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = DangerRed) },
-        title = { Text(stringResource(R.string.agent_confirm_title)) },
+        title = { Text(tr(R.string.agent_confirm_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Tool: ${pending.toolName}", style = MaterialTheme.typography.titleMedium)
@@ -544,7 +702,7 @@ private fun RiskConfirmationDialog(
                 onClick = onDeny,
                 modifier = Modifier.testTag("confirm_deny_button")
             ) {
-                Text(stringResource(R.string.agent_confirm_deny))
+                Text(tr(R.string.agent_confirm_deny))
             }
         },
         confirmButton = {
@@ -554,7 +712,7 @@ private fun RiskConfirmationDialog(
                 modifier = Modifier.testTag("confirm_allow_button")
             ) {
                 Spacer(Modifier.width(2.dp))
-                Text(stringResource(R.string.agent_confirm_allow))
+                Text(tr(R.string.agent_confirm_allow))
             }
         }
     )

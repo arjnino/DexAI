@@ -25,18 +25,26 @@ class AgentForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_AGENT) {
-            onStopRequested?.invoke()
-            stopSelf()
-            return START_NOT_STICKY
+        ensureChannel()
+        val isStop = intent?.action == ACTION_STOP_AGENT
+        val statusText = if (isStop) {
+            "Stopping DexAI task…"
+        } else {
+            intent?.getStringExtra(EXTRA_STATUS) ?: "Agent task active"
         }
-        val statusText = intent?.getStringExtra(EXTRA_STATUS) ?: "Agent task active"
         val notification = buildNotification(statusText)
-        startForeground(
-            NOTIFICATION_ID,
-            notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        )
+        runCatching {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        }
+        if (isStop) {
+            onStopRequested?.invoke()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 

@@ -48,10 +48,10 @@ interface SessionDao {
 
 @Dao
 interface MessageDao {
-    @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY timestamp ASC")
+    @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY timestamp ASC, rowid ASC")
     fun observeForSession(sessionId: String): Flow<List<MessageEntity>>
 
-    @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY timestamp ASC")
+    @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY timestamp ASC, rowid ASC")
     suspend fun getForSession(sessionId: String): List<MessageEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
