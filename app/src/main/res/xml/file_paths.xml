@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="apk_backups"
+        path="apk_backups/" />
+    <files-path
+        name="workspace_apks"
+        path="workspace/apks/" />
+    <cache-path
+        name="screenshots"
+        path="screenshots/" />
+</paths>

@@ -2,15 +2,16 @@
 <resources>
     <string name="app_name">DexAI</string>
     <string name="accessibility_service_label">DexAI მართვის სერვისი</string>
-    <string name="accessibility_service_desc">აძლევს DexAI-ს უფლებას წაიკითხოს ფანჯრები displayId-ით (ტელეფონი და Samsung DeX), შეასრულოს დადასტურებული ჟესტები და იმუშაოს ხმის დაწევის სამმაგ გაჩერების ღილაკზე.</string>
+    <string name="accessibility_service_desc">აძლევს DexAI-ს უფლებას წაიკითხოს ფანჯრები displayId-ით (ტელეფონი და Samsung DeX), შეასრულოს დადასტურებული ჟესტები და იმუშაოს ხმის დაწევაზე (3×) სასწრაფო გაჩერებით.</string>
     <string name="notif_listener_label">DexAI შეტყობინებების წაკითხვა</string>
-    <string name="qs_tile_stop_label">DexAI გაჩერება</string>
+    <string name="qs_tile_stop_label">DexAI-ს გაჩერება</string>
 
     <!-- Navigation -->
     <string name="nav_agent">აგენტი</string>
     <string name="nav_terminal">ტერმინალი</string>
     <string name="nav_providers">პროვაიდერები</string>
     <string name="nav_security">კონტროლი</string>
+    <string name="nav_evolution">ევოლუცია</string>
 
     <!-- Persistent Control Bar -->
     <string name="tier_1_short">T1 A11y</string>
@@ -23,27 +24,31 @@
     <string name="kill_switch_desc">აგენტის ყველა მოქმედების სასწრაფო გაჩერება</string>
     <string name="display_selector_label">ეკრანი</string>
     <string name="target_display_desc">აირჩიეთ სამიზნე displayId</string>
-    <string name="theme_toggle_light">ნათელ თემაზე გადასვლა</string>
-    <string name="theme_toggle_dark">მუქ თემაზე გადასვლა</string>
+    <string name="theme_toggle_light">ნათელ თემაზე გადართვა</string>
+    <string name="theme_toggle_dark">მუქ თემაზე გადართვა</string>
 
     <!-- Agent Screen -->
     <string name="agent_new_session">ახალი დავალება</string>
     <string name="agent_history">ისტორია</string>
-    <string name="agent_prompt_placeholder">უთხარით DexAI-ს რა დაგეგმოს, შეამოწმოს ან გაუშვას…</string>
-    <string name="agent_send">გაშვება</string>
+    <string name="agent_prompt_placeholder">მიწერეთ DexAI-ს რა დაგეგმოს, შეამოწმოს ან გაუშვას…</string>
+    <string name="agent_send">გაგზავნა</string>
     <string name="agent_empty_title">ლოკალური DeX აგენტი მზადაა</string>
-    <string name="agent_empty_subtitle">აირჩიეთ ეკრანი და მართვის დონე ზემოთ, შემდეგ სთხოვეთ DexAI-ს ეკრანის წაკითხვა, ფაილების რედაქტირება, ბრძანებები ან MCP ხელსაწყოები.</string>
-    <string name="agent_tokens_cost">ტოკენები: %1$d შემ / %2$d გამ • $%3$.4f</string>
-    <string name="agent_confirm_title">დაადასტურეთ სარისკო მოქმედება</string>
+    <string name="agent_empty_subtitle">ზემოთ აირჩიეთ ეკრანი და მართვის დონე, შემდეგ სთხოვეთ აგენტს ეკრანის ანალიზი, ფაილების რედაქტირება, ბრძანებები ან MCP ხელსაწყოების გამოძახება.</string>
+    <string name="agent_tokens_cost">ტოკენები: %1$d შემ. / %2$d გამ. • $%3$.4f</string>
+    <string name="agent_confirm_title">სარისკო მოქმედების დადასტურება</string>
     <string name="agent_confirm_allow">ერთხელ დაშვება</string>
     <string name="agent_confirm_deny">უარყოფა</string>
     <string name="agent_parallel_subtasks">პარალელური ქვედავალებები</string>
-    <string name="agent_no_provider_banner">პროვაიდერი არ არის დამატებული — გახსენით „პროვაიდერები“ API გასაღების, Ollama-ს ან OAuth-ის დასამატებლად.</string>
-    <string name="agent_no_key_banner">API გასაღები ჯერ არ არის დამატებული — დააჭირეთ აქ: პროვაიდერები → NVIDIA NIM → რედაქტირება.</string>
+    <string name="agent_no_provider_banner">პროვაიდერი არ არის დამატებული — გახსენით „პროვაიდერები“ API გასაღების, Ollama-ს ან OAuth-ის დასაყენებლად.</string>
+    <string name="agent_no_key_banner">API გასაღები ჯერ არ არის შენახული — დააჭირეთ აქ: პროვაიდერები → NVIDIA NIM → რედაქტირება.</string>
     <string name="agent_open_providers_btn">პროვაიდერების გახსნა</string>
     <string name="agent_copy_msg">კოპირება</string>
     <string name="agent_rerun_msg">გამეორება</string>
     <string name="agent_delete_session">წაშლა</string>
+    <string name="agent_retry_btn">თავიდან</string>
+    <string name="agent_continue_btn">გაგრძელება</string>
+    <string name="agent_truncated_badge">პასუხი შეწყდა</string>
+    <string name="agent_open_sandbox">სენდბოქსი</string>
 
     <!-- Terminal Screen -->
     <string name="terminal_new_tab">ახალი ჩანართი</string>
@@ -67,23 +72,26 @@
     <string name="providers_key_stored">დაშიფრულია Keystore-ში</string>
     <string name="providers_key_missing">გასაღები არ არის</string>
     <string name="providers_keys_stored_count">%1$d გასაღები Keystore-ში</string>
-    <string name="providers_no_keys_action">გასაღები არ არის — დააჭირეთ რედაქტირებას</string>
+    <string name="providers_no_keys_action">გასაღები აკლია — დააჭირეთ რედაქტირებას</string>
+    <string name="providers_force_vision_chip">Force Vision</string>
+    <string name="wizard_force_vision_label">Force Vision (სკრინშოტები)</string>
+    <string name="wizard_force_vision_desc">ყოველთვის გააგზავნოს JPEG სკრინშოტი მაშინაც კი, თუ მოდელის სახელი ავტომატურად არ ამოიცნობა Vision-ად.</string>
     <string name="wizard_title">პროვაიდერის დამატება</string>
     <string name="wizard_edit_title">პროვაიდერის რედაქტირება</string>
     <string name="wizard_tab_api">API / ლოკალური</string>
     <string name="wizard_tab_oauth">OAuth შესვლა</string>
-    <string name="wizard_name">სახელი</string>
+    <string name="wizard_name">დასახელება</string>
     <string name="wizard_base_url">Base URL</string>
-    <string name="wizard_model">ნაგულისხმევი მოდელი</string>
+    <string name="wizard_model">ძირითადი მოდელი</string>
     <string name="wizard_api_key">API გასაღები (Keystore)</string>
-    <string name="wizard_api_key_keep">ახალი API გასაღები (ცარიელი = ძველი)</string>
+    <string name="wizard_api_key_keep">ახალი API გასაღები (ცარიელი = უცვლელი)</string>
     <string name="wizard_keys_section">API გასაღებები (ავტო-გადართვა, Keystore)</string>
     <string name="wizard_add_key">გასაღების დამატება</string>
     <string name="wizard_keys_append">შენარჩუნება + დამატება</string>
     <string name="wizard_keys_replace">ყველას ჩანაცვლება</string>
     <string name="wizard_key_hint">API გასაღები #%1$d</string>
     <string name="wizard_key_remove_desc">გასაღების წაშლა</string>
-    <string name="wizard_keys_saved_hint">შენახულია %1$d გასაღები. ცარიელი = შენარჩუნება.</string>
+    <string name="wizard_keys_saved_hint">შენახულია %1$d გასაღები (ცარიელი = უცვლელი).</string>
     <string name="wizard_test_fetch">ტესტი და მოდელები</string>
     <string name="wizard_testing">მოწმდება…</string>
     <string name="models_chat_only">მხოლოდ ჩატი</string>
@@ -93,10 +101,10 @@
     <string name="wizard_auth_url">ავტორიზაციის URL</string>
     <string name="wizard_token_url">ტოკენის URL</string>
     <string name="wizard_device_url">Device Code URL</string>
-    <string name="wizard_scopes">სქოუფები</string>
+    <string name="wizard_scopes">წვდომის არეები (Scopes)</string>
     <string name="wizard_save">შენახვა</string>
     <string name="wizard_start_oauth">OAuth შესვლის დაწყება</string>
-    <string name="wizard_start_device">Device Code დაწყება</string>
+    <string name="wizard_start_device">Device Code-ის დაწყება</string>
     <string name="wizard_cancel">გაუქმება</string>
     <string name="confirm_delete_action">წაშლა</string>
     <string name="confirm_delete_provider_title">წავშალოთ პროვაიდერი?</string>
@@ -109,25 +117,71 @@
     <string name="mcp_add">MCP დამატება</string>
     <string name="mcp_sync">სინქრონიზაცია</string>
     <string name="mcp_empty">MCP სერვერი არ არის დაკავშირებული.</string>
+    <string name="mcp_server_name">სერვერის სახელი</string>
+    <string name="mcp_endpoint_url">MCP HTTP მისამართი</string>
+    <string name="mcp_bearer_token">Bearer ტოკენი (არჩევითი, Keystore)</string>
+    <string name="device_code_title">Device Code შესვლა</string>
+    <string name="device_code_visit">გახსენით:</string>
+    <string name="device_code_enter">შეიყვანეთ კოდი:</string>
+    <string name="device_code_waiting">ავტორიზაციის მოლოდინში…</string>
 
     <!-- Control, Displays, Security & Permissions Screen -->
     <string name="security_displays_title">ეკრანები და DeX</string>
     <string name="security_refresh_displays">განახლება</string>
     <string name="security_tiers_title">მართვის დონეები</string>
     <string name="security_tier1_desc">დონე 1 — AccessibilityService (UI ხე, ჟესტები, სქრინშოტი displayId-ით)</string>
-    <string name="security_tier2_desc">დონე 2 — Shizuku / Wireless Debugging (STUB: საჭიროებს Shizuku-ს)</string>
+    <string name="security_tier2_desc">დონე 2 — Shizuku / Wireless Debugging (არ არის დაკავშირებული)</string>
     <string name="security_tier3_desc">დონე 3 — არჩევითი Root (ნაგულისხმევად გამორთულია)</string>
     <string name="security_kill_title">სასწრაფო გაჩერება</string>
-    <string name="security_vol_kill_label">ხმის დაწევა x3 გაჩერება</string>
+    <string name="security_vol_kill_label">გაჩერება ხმის დაწევით (3×)</string>
     <string name="security_policy_title">სარისკო მოქმედებების პოლიტიკა</string>
     <string name="security_perms_title">უფლებები და განმარტება</string>
     <string name="security_audit_title">ლოკალური აუდიტის ჟურნალი</string>
     <string name="security_audit_clear">გასუფთავება</string>
-    <string name="security_audit_empty">მოქმედებები ჯერ არ არის ჩაწერილი.</string>
+    <string name="security_audit_empty">მოქმედებები ჯერ არ ჩაწერილა.</string>
+    <string name="security_diagnostics_title">დიაგნოსტიკა (LLM / Tool / Crash)</string>
+    <string name="security_open_sandbox">სატესტო Sandbox ფანჯარა</string>
     <string name="perm_open_settings">პარამეტრები</string>
     <string name="perm_request">დაშვება</string>
     <string name="perm_granted">აქტიურია</string>
     <string name="perm_needed">გამორთულია</string>
     <string name="lang_label">ენა</string>
-    <string name="cleartext_warning">გაფრთხილება: არალოკალური HTTP ტრაფიკი დაუშიფრავია.</string>
+    <string name="cleartext_warning">გაფრთხილება: არალოკალური HTTP კავშირი დაუშიფრავია.</string>
+
+    <!-- Self-Development Toolchain -->
+    <string name="selfdev_section_title">თვითგანვითარების ხელსაწყოები</string>
+    <string name="selfdev_bridge_title">Termux / PC Build სერვერი</string>
+    <string name="selfdev_connected">დაკავშირებულია</string>
+    <string name="selfdev_offline">გათიშულია</string>
+    <string name="selfdev_bridge_url">Build სერვერის მისამართი</string>
+    <string name="selfdev_bridge_token">Bearer ტოკენი (არჩევითი, Keystore)</string>
+    <string name="selfdev_bridge_token_saved">ტოკენი შენახულია (ცარიელი = უცვლელი)</string>
+    <string name="selfdev_save">შენახვა</string>
+    <string name="selfdev_check_health">კავშირის შემოწმება</string>
+    <string name="selfdev_clear_token">ტოკენის წაშლა</string>
+    <string name="selfdev_write_script">სკრიპტის შექმნა</string>
+    <string name="selfdev_run_tests">ტესტების გაშვება</string>
+    <string name="selfdev_build_apk">APK ბილდი</string>
+    <string name="selfdev_cancel_build">გაჩერება</string>
+    <string name="selfdev_apk_title">APK ასლი და Rollback</string>
+    <string name="selfdev_backup_none">სარეზერვო ასლი არ არის — შეინახეთ განახლებამდე.</string>
+    <string name="selfdev_backup_btn">ასლის შენახვა</string>
+    <string name="selfdev_rollback_btn">ასლზე დაბრუნება</string>
+    <string name="selfdev_install_perm_ok">უცნობი აპების ინსტალაცია: დაშვებულია</string>
+    <string name="selfdev_install_perm_needed">უცნობი აპების ინსტალაცია: საჭიროა უფლება</string>
+
+    <!-- Self-Evolution Screen -->
+    <string name="evo_audit_title">თვით-აუდიტი</string>
+    <string name="evo_run_audit">აუდიტის გაშვება</string>
+    <string name="evo_audit_subtitle">ამოწმებს რეალურ დიაგნოსტიკურ ლოგებს (ქრაშები, შეცდომები, წყვეტები, ნელი პასუხები), სარეზერვო ასლს და Build სერვერს კონკრეტული შესწორებების შესათავაზებლად.</string>
+    <string name="evo_research_title">ვებ-კვლევა (ნებადართული სია)</string>
+    <string name="evo_research_subtitle">მხოლოდ HTTPS ძიება დაშვებულ ტექნიკურ დოკუმენტაციაში (Android, Kotlin, GitHub, NVIDIA, OpenAI, Anthropic, Google AI) SSRF დაცვით.</string>
+    <string name="evo_research_hint">დოკუმენტაცია, Kotlin, Compose, DeX…</string>
+    <string name="evo_add_proposal">რიგში დამატება</string>
+    <string name="evo_queue_title">ევოლუციის რიგი</string>
+    <string name="evo_install_dev">.dev ინსტალაცია</string>
+    <string name="evo_queue_empty">შემოთავაზებები ჯერ არ არის. გაუშვით თვით-აუდიტი ან დაამატეთ ვებ-კვლევიდან.</string>
+    <string name="evo_approve_btn">დამტკიცება → აგენტი</string>
+    <string name="evo_build_dev_btn">.dev აწყობა</string>
+    <string name="evo_reject_btn">უარყოფა</string>
 </resources>

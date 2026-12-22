@@ -61,7 +61,11 @@ import com.example.dexai.core.security.PolicyAction
 import com.example.dexai.core.security.RiskCategory
 import com.example.dexai.data.AppPreferences
 import com.example.dexai.data.AuditLogEntity
+import com.example.dexai.diagnostics.DiagnosticEvent
 import com.example.dexai.display.TargetDisplay
+import com.example.dexai.selfdev.ApkBackupMeta
+import com.example.dexai.selfdev.BuildBridgeState
+import com.example.dexai.ui.components.SelfDevToolchainCard
 import com.example.dexai.ui.tr
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.SuccessGreen
@@ -78,6 +82,7 @@ fun SecurityScreen(
     selectedDisplayId: Int,
     tierStatus: TierStatusSnapshot,
     auditLogs: List<AuditLogEntity>,
+    diagnosticEvents: List<DiagnosticEvent> = emptyList(),
     onRefreshDisplays: () -> Unit,
     onSelectDisplay: (Int) -> Unit,
     onToggleTheme: () -> Unit,
@@ -86,6 +91,21 @@ fun SecurityScreen(
     onSetVolumeKill: (Boolean) -> Unit,
     onUpdatePolicy: (ControlTier, RiskCategory, PolicyAction) -> Unit,
     onClearAudit: () -> Unit,
+    onClearDiagnostics: () -> Unit = {},
+    onOpenSandbox: () -> Unit = {},
+    buildBridgeState: BuildBridgeState = BuildBridgeState(),
+    hasBuildBridgeToken: Boolean = false,
+    backupMeta: ApkBackupMeta? = null,
+    canInstallPackages: Boolean = false,
+    onSaveBuildBridgeConfig: (String, String) -> Unit = { _, _ -> },
+    onClearBuildBridgeToken: () -> Unit = {},
+    onCheckBuildBridgeHealth: () -> Unit = {},
+    onRunBuildCommand: (String) -> Unit = {},
+    onCancelBuildCommand: () -> Unit = {},
+    onWriteBuildServerScript: () -> Unit = {},
+    onBackupApk: () -> Unit = {},
+    onRollbackApk: () -> Unit = {},
+    onOpenInstallPermissionSettings: () -> Unit = {},
     onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -287,8 +307,51 @@ fun SecurityScreen(
                         }
                         Switch(checked = prefs.volumeKillSwitchEnabled, onCheckedChange = onSetVolumeKill)
                     }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(tr(R.string.security_open_sandbox), style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Opens an isolated test window on display #$selectedDisplayId with temporary workspace and auto-cleanup.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onOpenSandbox,
+                            modifier = Modifier.testTag("security_open_sandbox_button")
+                        ) {
+                            Text(tr(R.string.agent_open_sandbox))
+                        }
+                    }
                 }
             }
+        }
+
+        // Self-Development Toolchain (Build Bridge + APK Backup/Rollback)
+        item {
+            SectionHeader(tr(R.string.selfdev_section_title))
+            Spacer(Modifier.height(6.dp))
+            SelfDevToolchainCard(
+                buildBridgeUrl = prefs.buildBridgeUrl,
+                hasBuildBridgeToken = hasBuildBridgeToken,
+                buildBridgeState = buildBridgeState,
+                backupMeta = backupMeta,
+                canInstallPackages = canInstallPackages,
+                onSaveConfig = onSaveBuildBridgeConfig,
+                onClearToken = onClearBuildBridgeToken,
+                onCheckHealth = onCheckBuildBridgeHealth,
+                onRunCommand = onRunBuildCommand,
+                onCancelBuild = onCancelBuildCommand,
+                onWriteServerScript = onWriteBuildServerScript,
+                onBackupApk = onBackupApk,
+                onRollbackApk = onRollbackApk,
+                onOpenInstallSettings = onOpenInstallPermissionSettings
+            )
         }
 
         // Per-Tier Risk Policy Matrix (stacked per category so narrow phones never clip!)
@@ -440,6 +503,62 @@ fun SecurityScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(log.argsRedacted, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                    }
+                }
+            }
+        }
+        // Recent LLM / Tool / Crash Diagnostics
+        item {
+            SectionHeader(
+                title = tr(R.string.security_diagnostics_title),
+                action = {
+                    IconButton(
+                        onClick = onClearDiagnostics,
+                        enabled = diagnosticEvents.isNotEmpty(),
+                        modifier = Modifier.testTag("clear_diagnostics_button")
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = tr(R.string.security_audit_clear))
+                    }
+                }
+            )
+        }
+        if (diagnosticEvents.isEmpty()) {
+            item {
+                Text(
+                    tr(R.string.security_audit_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            items(diagnosticEvents.take(20), key = { it.id }) { ev ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, if (ev.error.isNotBlank() || ev.kind == "CRASH") DangerRed.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                "${ev.kind}${if (ev.isSandbox) " [SBX]" else ""}${if (ev.toolName.isNotBlank()) " • ${ev.toolName}" else ""}${if (ev.httpStatus != null) " • HTTP ${ev.httpStatus}" else ""}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (ev.error.isNotBlank() || ev.kind == "CRASH") DangerRed else SuccessGreen
+                            )
+                            Text(timeFmt.format(Date(ev.timestamp)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (ev.provider.isNotBlank() || ev.model.isNotBlank() || ev.finishReason.isNotBlank()) {
+                            Text(
+                                "${ev.provider} • ${ev.model} • finish=${ev.finishReason.ifBlank { "-" }} • tok=${ev.inputTokens}/${ev.outputTokens} • ${ev.latencyMs}ms",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (ev.error.isNotBlank()) {
+                            Text(ev.error, style = MaterialTheme.typography.bodySmall, color = DangerRed, maxLines = 3)
+                        } else if (ev.resultPreview.isNotBlank()) {
+                            Text(ev.resultPreview, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                        }
                     }
                 }
             }

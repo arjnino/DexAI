@@ -12,7 +12,12 @@ import com.example.dexai.core.security.KeystoreVault
 import com.example.dexai.data.DexAIDatabase
 import com.example.dexai.data.DexAIRepository
 import com.example.dexai.data.SettingsStore
+import com.example.dexai.diagnostics.DiagnosticsLogger
 import com.example.dexai.display.DisplayTargetManager
+import com.example.dexai.selfdev.BuildBridgeClient
+import com.example.dexai.selfdev.EvolutionManager
+import com.example.dexai.selfdev.SelfUpdateManager
+import com.example.dexai.selfdev.WebResearchTools
 import com.example.dexai.terminal.TerminalSessionManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +44,16 @@ class DexAIApplication : Application() {
         private set
     lateinit var oauthEngine: OAuthEngine
         private set
+    lateinit var diagnostics: DiagnosticsLogger
+        private set
+    lateinit var buildBridgeClient: BuildBridgeClient
+        private set
+    lateinit var selfUpdateManager: SelfUpdateManager
+        private set
+    lateinit var webResearchTools: WebResearchTools
+        private set
+    lateinit var evolutionManager: EvolutionManager
+        private set
     lateinit var toolRegistry: ToolRegistry
         private set
     lateinit var agentEngine: AgentEngine
@@ -46,6 +61,12 @@ class DexAIApplication : Application() {
 
     @Volatile
     var volumeKillSwitchEnabled: Boolean = true
+
+    @Volatile
+    var latestBuildBridgeUrl: String = BuildBridgeClient.DEFAULT_URL
+
+    @Volatile
+    var forceVisionProviderIds: Set<String> = emptySet()
 
     private val _pendingOAuthCallback = MutableStateFlow<Pair<String?, String?>?>(null)
     val pendingOAuthCallback: StateFlow<Pair<String?, String?>?> = _pendingOAuthCallback.asStateFlow()
@@ -69,8 +90,30 @@ class DexAIApplication : Application() {
         terminalManager = TerminalSessionManager(workspaceRoot)
         mcpClient = McpClient()
         oauthEngine = OAuthEngine()
-        toolRegistry = ToolRegistry(this, displayManager, workspaceRoot, mcpClient)
-        agentEngine = AgentEngine(this, repository, displayManager, toolRegistry)
+        diagnostics = DiagnosticsLogger(File(filesDir, "diagnostics")).also { it.installCrashHandler() }
+        buildBridgeClient = BuildBridgeClient()
+        selfUpdateManager = SelfUpdateManager(this)
+        webResearchTools = WebResearchTools()
+        evolutionManager = EvolutionManager(File(filesDir, "evolution"))
+        toolRegistry = ToolRegistry(
+            context = this,
+            displayManager = displayManager,
+            workspaceRoot = workspaceRoot,
+            mcpClient = mcpClient,
+            diagnostics = diagnostics,
+            buildBridge = buildBridgeClient,
+            buildBridgeConfigProvider = { latestBuildBridgeUrl to vault.getSecret(BUILD_BRIDGE_TOKEN_SLOT) },
+            selfUpdate = selfUpdateManager,
+            webResearch = webResearchTools
+        )
+        agentEngine = AgentEngine(
+            context = this,
+            repository = repository,
+            displayManager = displayManager,
+            toolRegistry = toolRegistry,
+            diagnostics = diagnostics,
+            forceVisionProviderIdsProvider = { forceVisionProviderIds }
+        )
 
         // Wire global emergency kill switches
         val killAction = { agentEngine.emergencyStop() }
@@ -79,5 +122,9 @@ class DexAIApplication : Application() {
         DexAIKillTileService.isAgentRunningProvider = { agentEngine.state.value.isRunning }
         DexAIAccessibilityService.onKillSwitchTriggered = killAction
         DexAIAccessibilityService.volumeKillEnabledProvider = { volumeKillSwitchEnabled }
+    }
+
+    companion object {
+        const val BUILD_BRIDGE_TOKEN_SLOT = "build_bridge_token"
     }
 }

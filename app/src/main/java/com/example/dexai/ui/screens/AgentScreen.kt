@@ -28,6 +28,8 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Warning
@@ -49,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,7 +59,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -89,23 +94,53 @@ fun AgentScreen(
     selectedModelOverride: String?,
     agentState: AgentRuntimeState,
     activeDisplayLabel: String,
+    isSandboxWindow: Boolean = false,
     onNewSession: () -> Unit,
     onSelectSession: (SessionEntity) -> Unit,
     onDeleteSession: (String) -> Unit,
     onSelectProviderModel: (String?, String?) -> Unit,
     onSendPrompt: (String) -> Unit,
+    onRetryLastPrompt: () -> Unit = {},
+    onContinueResponse: () -> Unit = {},
+    onOpenSandbox: () -> Unit = {},
     onResolveConfirmation: (Boolean) -> Unit,
     onOpenProviders: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var inputText by remember { mutableStateOf("") }
+    var isSending by remember { mutableStateOf(false) }
+    var lastSendAtMs by remember { mutableLongStateOf(0L) }
     var showHistory by remember { mutableStateOf(false) }
     var showModelDialog by remember { mutableStateOf(false) }
     var confirmDeleteSession by remember { mutableStateOf<SessionEntity?>(null) }
     val listState = rememberLazyListState()
 
     val activeSession = sessions.firstOrNull { it.id == activeSessionId }
+
+    LaunchedEffect(agentState.isRunning) {
+        if (!agentState.isRunning) {
+            isSending = false
+        }
+    }
+
+    LaunchedEffect(isSending) {
+        if (isSending) {
+            kotlinx.coroutines.delay(900L)
+            if (!agentState.isRunning) isSending = false
+        }
+    }
+
+    val dispatchPrompt: () -> Unit = {
+        val now = System.currentTimeMillis()
+        val payload = inputText.trim()
+        if (payload.isNotEmpty() && !agentState.isRunning && !isSending && now - lastSendAtMs >= 600L) {
+            isSending = true
+            lastSendAtMs = now
+            inputText = ""
+            onSendPrompt(payload)
+        }
+    }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -230,11 +265,13 @@ fun AgentScreen(
             ) {
                 Icon(Icons.Rounded.History, contentDescription = tr(R.string.agent_history))
             }
-            IconButton(
-                onClick = onNewSession,
-                modifier = Modifier.testTag("new_session_button")
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = tr(R.string.agent_new_session))
+            if (!isSandboxWindow) {
+                IconButton(
+                    onClick = onNewSession,
+                    modifier = Modifier.testTag("new_session_button")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = tr(R.string.agent_new_session))
+                }
             }
 
             Box(modifier = Modifier.weight(1f)) {
@@ -255,6 +292,15 @@ fun AgentScreen(
                     },
                     modifier = Modifier.testTag("model_selector_chip")
                 )
+            }
+
+            if (!isSandboxWindow) {
+                IconButton(
+                    onClick = onOpenSandbox,
+                    modifier = Modifier.testTag("open_sandbox_button")
+                ) {
+                    Icon(Icons.Rounded.Science, contentDescription = tr(R.string.agent_open_sandbox), tint = WarningAmber)
+                }
             }
         }
 
@@ -391,9 +437,12 @@ fun AgentScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(messages, key = { it.id }) { msg ->
-                    val isActiveStream = agentState.isRunning && msg.statusTag == "STREAMING" && msg.id == messages.lastOrNull()?.id
+                    val isLast = msg.id == messages.lastOrNull()?.id
+                    val isActiveStream = agentState.isRunning && msg.statusTag == "STREAMING" && isLast
                     MessageCard(
                         msg = msg,
+                        showRetry = msg.statusTag == "ERROR" && !agentState.isRunning,
+                        showContinue = msg.statusTag == "TRUNCATED" && isLast && !agentState.isRunning,
                         streamingHint = if (isActiveStream) {
                             val detail = agentState.phaseDetail.ifBlank { "Waiting for model…" }
                             if (agentState.elapsedSeconds > 0) "$detail • ${agentState.elapsedSeconds}s" else detail
@@ -405,6 +454,8 @@ fun AgentScreen(
                             }
                         },
                         onRerun = { onSendPrompt(msg.content) },
+                        onRetry = onRetryLastPrompt,
+                        onContinue = onContinueResponse,
                         onOpenProviders = onOpenProviders
                     )
                 }
@@ -434,23 +485,25 @@ fun AgentScreen(
                         .weight(1f)
                         .testTag("agent_prompt_input")
                         .onPreviewKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && ev.isCtrlPressed) {
-                                if (inputText.isNotBlank() && !agentState.isRunning) {
-                                    onSendPrompt(inputText)
-                                    inputText = ""
+                            val isEnterKey = ev.key == Key.Enter || ev.key == Key.NumPadEnter
+                            if (ev.type == KeyEventType.KeyDown && isEnterKey) {
+                                if (ev.isShiftPressed) {
+                                    // Shift+Enter explicitly inserts a newline
+                                    false
+                                } else if (!ev.isAltPressed && ev.nativeKeyEvent.repeatCount == 0) {
+                                    // Plain Enter (or Ctrl+Enter) sends immediately on DeX hardware keyboards
+                                    dispatchPrompt()
+                                    true
+                                } else {
+                                    // Consume key-repeat Enter events so a held key cannot duplicate prompts
+                                    ev.nativeKeyEvent.repeatCount > 0 && !ev.isAltPressed
                                 }
-                                true
                             } else false
                         }
                 )
                 FilledIconButton(
-                    onClick = {
-                        if (inputText.isNotBlank()) {
-                            onSendPrompt(inputText)
-                            inputText = ""
-                        }
-                    },
-                    enabled = inputText.isNotBlank() && !agentState.isRunning,
+                    onClick = dispatchPrompt,
+                    enabled = inputText.isNotBlank() && !agentState.isRunning && !isSending,
                     modifier = Modifier
                         .size(52.dp)
                         .testTag("agent_send_button")
@@ -552,15 +605,20 @@ private fun ModelPickerDialog(
 @Composable
 private fun MessageCard(
     msg: MessageEntity,
+    showRetry: Boolean = false,
+    showContinue: Boolean = false,
     streamingHint: String? = null,
     onCopy: () -> Unit,
     onRerun: () -> Unit,
+    onRetry: () -> Unit = {},
+    onContinue: () -> Unit = {},
     onOpenProviders: () -> Unit = {}
 ) {
     var contextMenuOpen by remember { mutableStateOf(false) }
 
     val (bg, border, labelColor) = when {
         msg.statusTag == "ERROR" -> Triple(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f), DangerRed.copy(alpha = 0.6f), DangerRed)
+        msg.statusTag == "TRUNCATED" -> Triple(MaterialTheme.colorScheme.surface, WarningAmber.copy(alpha = 0.7f), WarningAmber)
         msg.statusTag == "NO_PROVIDER" -> Triple(MaterialTheme.colorScheme.surface, WarningAmber.copy(alpha = 0.7f), WarningAmber)
         msg.role == "USER" -> Triple(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), MaterialTheme.colorScheme.onPrimaryContainer)
         msg.role == "TOOL" -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.primary)
@@ -649,6 +707,34 @@ private fun MessageCard(
                             modifier = Modifier.testTag("msg_open_providers_button")
                         ) {
                             Text(tr(R.string.agent_open_providers_btn))
+                        }
+                    }
+                    if (showRetry) {
+                        OutlinedButton(
+                            onClick = onRetry,
+                            modifier = Modifier.testTag("msg_retry_button")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr(R.string.agent_retry_btn))
+                        }
+                    }
+                    if (showContinue) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = tr(R.string.agent_truncated_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = WarningAmber
+                            )
+                            OutlinedButton(
+                                onClick = onContinue,
+                                modifier = Modifier.testTag("msg_continue_button")
+                            ) {
+                                Text(tr(R.string.agent_continue_btn))
+                            }
                         }
                     }
                 }

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.dexai.agent.AgentRuntimeState
 import com.example.dexai.control.PrivilegedTierDetector
@@ -69,13 +70,14 @@ class DexAIRobolectricTest {
         assertTrue(dm.displays.value.isNotEmpty())
         assertFalse(snap.shizukuBinderReady)
 
+        val initialDisplays = dm.displays.value
         var lastLang = "en"
         var rootToggled = false
         composeRule.setContent {
             DexAITheme(darkTheme = true) {
                 SecurityScreen(
                     prefs = AppPreferences(),
-                    displays = dm.displays.value,
+                    displays = initialDisplays,
                     selectedDisplayId = 0,
                     tierStatus = snap,
                     auditLogs = emptyList(),
@@ -130,7 +132,7 @@ class DexAIRobolectricTest {
                     hasCredential = { true },
                     keyCountFor = { 2 },
                     defaultModelFor = { "nvidia/nemotron-3-ultra-550b-a55b" },
-                    onSaveApiProvider = { _, _, _, _, _, _, _, _ -> null },
+                    onSaveApiProvider = { _, _, _, _, _, _, _, _, _ -> null },
                     onTestAndFetchDraft = { _, _, _, _ ->
                         ConnectionTestResult(true, 100L, "Connected (2 models)", listOf(ModelInfo("nvidia/nemotron-3-ultra-550b-a55b")))
                     },
@@ -333,5 +335,63 @@ class DexAIRobolectricTest {
         composeRule.onNodeWithTag("no_provider_banner").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("msg_open_providers_button").assertIsDisplayed().performClick()
         assertEquals(2, openedProviders)
+    }
+
+    @Test
+    fun `agent screen debounces rapid send clicks and displays retry continue and sandbox actions`() {
+        var sentCount = 0
+        var retried = 0
+        var continued = 0
+        var openedSandbox = 0
+        val errMsg = MessageEntity(
+            id = "m_err", sessionId = "s1", role = "ASSISTANT",
+            content = "Provider error: HTTP 500", displayTag = "[displayId=27]",
+            toolCallId = null, toolName = null, toolCallsJson = null,
+            statusTag = "ERROR", timestamp = 1L
+        )
+        val truncMsg = MessageEntity(
+            id = "m_trunc", sessionId = "s1", role = "ASSISTANT",
+            content = "გრძელი ქართული პასუხი...", displayTag = "[displayId=27]",
+            toolCallId = null, toolName = null, toolCallsJson = null,
+            statusTag = "TRUNCATED", timestamp = 2L
+        )
+        composeRule.setContent {
+            DexAITheme(darkTheme = true) {
+                AgentScreen(
+                    sessions = emptyList(),
+                    activeSessionId = "s1",
+                    messages = listOf(errMsg, truncMsg),
+                    providers = emptyList(),
+                    hasUsableProvider = true,
+                    selectedProviderId = null,
+                    selectedModelOverride = null,
+                    agentState = AgentRuntimeState(isRunning = false),
+                    activeDisplayLabel = "#27 DeX",
+                    onNewSession = {},
+                    onSelectSession = {},
+                    onDeleteSession = {},
+                    onSelectProviderModel = { _, _ -> },
+                    onSendPrompt = { sentCount++ },
+                    onRetryLastPrompt = { retried++ },
+                    onContinueResponse = { continued++ },
+                    onOpenSandbox = { openedSandbox++ },
+                    onResolveConfirmation = {},
+                    onOpenProviders = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("open_sandbox_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("msg_retry_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("msg_continue_button").assertIsDisplayed().performClick()
+        assertEquals(1, openedSandbox)
+        assertEquals(1, retried)
+        assertEquals(1, continued)
+
+        composeRule.onNodeWithTag("agent_prompt_input").performTextInput("Hello DeX")
+        composeRule.onNodeWithTag("agent_send_button").performClick()
+        composeRule.onNodeWithTag("agent_send_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, sentCount)
     }
 }

@@ -32,10 +32,10 @@ private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
 fun createDefaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(15, TimeUnit.SECONDS)
-    .readTimeout(45, TimeUnit.SECONDS)
+    .connectTimeout(20, TimeUnit.SECONDS)
+    .readTimeout(90, TimeUnit.SECONDS)
     .writeTimeout(30, TimeUnit.SECONDS)
-    .callTimeout(120, TimeUnit.SECONDS)
+    .callTimeout(180, TimeUnit.SECONDS)
     .build()
 
 fun createLlmClient(
@@ -98,7 +98,29 @@ class OpenAiCompatibleClient(
                     })
                     LlmRole.USER -> add(buildJsonObject {
                         put("role", "user")
-                        put("content", msg.content)
+                        val safeImages = msg.images.filter {
+                            it.base64Data.isNotBlank() && it.base64Data.length <= LlmImageAttachment.MAX_BASE64_CHARS
+                        }
+                        if (safeImages.isEmpty()) {
+                            put("content", msg.content)
+                        } else {
+                            put("content", buildJsonArray {
+                                if (msg.content.isNotBlank()) {
+                                    add(buildJsonObject {
+                                        put("type", "text")
+                                        put("text", msg.content)
+                                    })
+                                }
+                                safeImages.forEach { img ->
+                                    add(buildJsonObject {
+                                        put("type", "image_url")
+                                        put("image_url", buildJsonObject {
+                                            put("url", "data:${img.mimeType};base64,${img.base64Data}")
+                                        })
+                                    })
+                                }
+                            })
+                        }
                     })
                     LlmRole.ASSISTANT -> add(buildJsonObject {
                         put("role", "assistant")
@@ -127,7 +149,7 @@ class OpenAiCompatibleClient(
             }
         }
 
-        fun buildPayload(includeStreamOptions: Boolean) = buildJsonObject {
+        fun buildPayload(includeStreamOptions: Boolean, maxTokensOverride: Int) = buildJsonObject {
             put("model", request.model)
             put("stream", true)
             if (includeStreamOptions) {
@@ -135,7 +157,7 @@ class OpenAiCompatibleClient(
                     put("include_usage", true)
                 })
             }
-            put("max_tokens", request.maxTokens)
+            put("max_tokens", maxTokensOverride)
             put("temperature", request.temperature)
             put("messages", messagesJson)
             if (request.tools.isNotEmpty()) {
@@ -156,30 +178,37 @@ class OpenAiCompatibleClient(
 
         val currentJob = currentCoroutineContext()[Job]
         var useStreamOptions = true
+        var maxTokensToSend = request.maxTokens
         var attempt = 0
 
-        while (attempt < 2) {
+        while (attempt < 3) {
             attempt++
             val httpReq = Request.Builder()
                 .url("${baseUrl()}/chat/completions")
                 .applyAuth()
                 .header("Accept", "text/event-stream, application/json")
-                .post(buildPayload(useStreamOptions).toString().toRequestBody(JSON_MEDIA))
+                .post(buildPayload(useStreamOptions, maxTokensToSend).toString().toRequestBody(JSON_MEDIA))
                 .build()
 
             val call = httpClient.newCall(httpReq)
             val cancelHandle = currentJob?.invokeOnCompletion { if (it != null) call.cancel() }
             try {
                 val response = call.execute()
+                var retryMaxTokens = false
                 val shouldRetryWithoutStreamOptions = response.use { resp ->
                     if (!resp.isSuccessful) {
                         val errBody = resp.body?.string().orEmpty()
                         if (resp.code == 400 && useStreamOptions && "stream_options" in errBody.lowercase()) {
                             return@use true
                         }
+                        if (resp.code == 400 && maxTokensToSend > 4096 && "max_tokens" in errBody.lowercase()) {
+                            retryMaxTokens = true
+                            return@use false
+                        }
                         emit(LlmStreamEvent.Error(formatHttpError(resp.code, errBody), resp.code))
                         return@flow
                     }
+                    emit(LlmStreamEvent.HttpResponse(resp.code))
                     val body = resp.body ?: run {
                         emit(LlmStreamEvent.Error("Empty response body"))
                         return@flow
@@ -195,28 +224,33 @@ class OpenAiCompatibleClient(
                     var outTokens = 0
                     var sawSseData = false
                     var sawAnyContent = false
+                    var sawDoneMarker = false
+                    var finishReason: String? = null
                     val rawBuffer = if (!isLikelySse) StringBuilder() else null
 
-                    BufferedReader(InputStreamReader(body.byteStream())).useLines { lines ->
+                    BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).useLines { lines ->
                         for (line in lines) {
                             if (currentJob?.isCancelled == true) {
                                 call.cancel()
                                 throw CancellationException("Cancelled")
                             }
                             if (!line.startsWith("data:")) {
-                                if (rawBuffer != null && rawBuffer.length < 256_000) {
+                                if (rawBuffer != null && rawBuffer.length < 512_000) {
                                     rawBuffer.append(line).append('\n')
                                 }
                                 continue
                             }
                             sawSseData = true
                             val data = line.removePrefix("data:").trim()
-                            if (data == "[DONE]") break
+                            if (data == "[DONE]") {
+                                sawDoneMarker = true
+                                break
+                            }
                             val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: continue
                             val errObj = obj["error"]?.jsonObject
                             if (errObj != null) {
                                 val msg = errObj["message"]?.jsonPrimitive?.contentOrNull ?: errObj.toString()
-                                emit(LlmStreamEvent.Error("Provider stream error: $msg"))
+                                emit(LlmStreamEvent.Error("Provider stream error: $msg", resp.code))
                                 return@flow
                             }
                             val usage = obj["usage"]?.jsonObject
@@ -225,6 +259,10 @@ class OpenAiCompatibleClient(
                                 outTokens = usage["completion_tokens"]?.jsonPrimitive?.intOrNull ?: outTokens
                             }
                             val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: continue
+                            choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }?.let {
+                                finishReason = it
+                                sawDoneMarker = true
+                            }
                             val delta = choice["delta"]?.jsonObject ?: choice["message"]?.jsonObject ?: continue
                             val reasoning = delta["reasoning_content"]?.jsonPrimitive?.contentOrNull
                                 ?: delta["reasoning"]?.jsonPrimitive?.contentOrNull
@@ -269,7 +307,12 @@ class OpenAiCompatibleClient(
                                 inTokens = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: inTokens
                                 outTokens = usage["completion_tokens"]?.jsonPrimitive?.intOrNull ?: outTokens
                             }
-                            val msg = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
+                            val firstChoice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+                            firstChoice?.get("finish_reason")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }?.let {
+                                finishReason = it
+                                sawDoneMarker = true
+                            }
+                            val msg = firstChoice?.get("message")?.jsonObject
                             val reasoning = msg?.get("reasoning_content")?.jsonPrimitive?.contentOrNull
                                 ?: msg?.get("reasoning")?.jsonPrimitive?.contentOrNull
                             if (!reasoning.isNullOrEmpty()) {
@@ -319,15 +362,26 @@ class OpenAiCompatibleClient(
                             )
                         )
                     }
-                    if (!sawAnyContent && !sawSseData) {
-                        emit(LlmStreamEvent.Error("Empty response stream from ${profile.name}"))
+                    if (!sawAnyContent) {
+                        val reasonPart = finishReason?.let { " (finish_reason=$it)" }.orEmpty()
+                        emit(LlmStreamEvent.Error("Empty response stream$reasonPart from ${profile.name}", resp.code))
                         return@flow
                     }
-                    emit(LlmStreamEvent.Completed("stop"))
+                    val resolvedStop = when {
+                        finishReason != null -> finishReason!!
+                        partialToolNames.isNotEmpty() -> "tool_calls"
+                        sawDoneMarker -> "stop"
+                        else -> "interrupted"
+                    }
+                    emit(LlmStreamEvent.Completed(resolvedStop))
                     false
                 }
                 if (shouldRetryWithoutStreamOptions) {
                     useStreamOptions = false
+                    continue
+                }
+                if (retryMaxTokens) {
+                    maxTokensToSend = 4096
                     continue
                 }
                 return@flow
@@ -430,6 +484,18 @@ class AnthropicClient(
                                 put("text", msg.content)
                             })
                         }
+                        msg.images.filter {
+                            it.base64Data.isNotBlank() && it.base64Data.length <= LlmImageAttachment.MAX_BASE64_CHARS
+                        }.forEach { img ->
+                            add(buildJsonObject {
+                                put("type", "image")
+                                put("source", buildJsonObject {
+                                    put("type", "base64")
+                                    put("media_type", img.mimeType)
+                                    put("data", img.base64Data)
+                                })
+                            })
+                        }
                         msg.toolCalls.forEach { tc ->
                             val inputObj = runCatching {
                                 json.parseToJsonElement(tc.argumentsJson).jsonObject
@@ -489,13 +555,17 @@ class AnthropicClient(
                     emit(LlmStreamEvent.Error("Empty body"))
                     return@flow
                 }
+                emit(LlmStreamEvent.HttpResponse(resp.code))
                 var activeToolId: String? = null
                 var activeToolName: String? = null
                 val activeToolJson = StringBuilder()
                 var inTokens = 0
                 var outTokens = 0
+                var sawAnyContent = false
+                var sawDone = false
+                var stopReason: String? = null
 
-                BufferedReader(InputStreamReader(body.byteStream())).useLines { lines ->
+                BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).useLines { lines ->
                     for (line in lines) {
                         if (!line.startsWith("data:")) continue
                         val data = line.removePrefix("data:").trim()
@@ -511,12 +581,14 @@ class AnthropicClient(
                                     activeToolId = block["id"]?.jsonPrimitive?.contentOrNull
                                     activeToolName = block["name"]?.jsonPrimitive?.contentOrNull
                                     activeToolJson.clear()
+                                    sawAnyContent = true
                                 }
                             }
                             "content_block_delta" -> {
                                 val delta = obj["delta"]?.jsonObject
                                 when (delta?.get("type")?.jsonPrimitive?.contentOrNull) {
                                     "text_delta" -> delta["text"]?.jsonPrimitive?.contentOrNull?.let {
+                                        sawAnyContent = true
                                         emit(LlmStreamEvent.TextDelta(it))
                                     }
                                     "input_json_delta" -> delta["partial_json"]?.jsonPrimitive?.contentOrNull?.let {
@@ -541,9 +613,16 @@ class AnthropicClient(
                                 }
                             }
                             "message_delta" -> {
+                                obj["delta"]?.jsonObject?.get("stop_reason")?.jsonPrimitive?.contentOrNull
+                                    ?.takeIf { it.isNotBlank() && it != "null" }
+                                    ?.let {
+                                        stopReason = it
+                                        sawDone = true
+                                    }
                                 outTokens = obj["usage"]?.jsonObject
                                     ?.get("output_tokens")?.jsonPrimitive?.intOrNull ?: outTokens
                             }
+                            "message_stop" -> sawDone = true
                         }
                     }
                 }
@@ -556,7 +635,11 @@ class AnthropicClient(
                         )
                     )
                 )
-                emit(LlmStreamEvent.Completed("stop"))
+                if (!sawAnyContent) {
+                    emit(LlmStreamEvent.Error("Empty response stream from ${profile.name}", resp.code))
+                    return@flow
+                }
+                emit(LlmStreamEvent.Completed(stopReason ?: if (sawDone) "stop" else "interrupted"))
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -638,6 +721,16 @@ class GeminiRestClient(
                             if (msg.content.isNotBlank()) {
                                 add(buildJsonObject { put("text", msg.content) })
                             }
+                            msg.images.filter {
+                                it.base64Data.isNotBlank() && it.base64Data.length <= LlmImageAttachment.MAX_BASE64_CHARS
+                            }.forEach { img ->
+                                add(buildJsonObject {
+                                    put("inlineData", buildJsonObject {
+                                        put("mimeType", img.mimeType)
+                                        put("data", img.base64Data)
+                                    })
+                                })
+                            }
                             msg.toolCalls.forEach { tc ->
                                 val argsObj = runCatching {
                                     json.parseToJsonElement(tc.argumentsJson).jsonObject
@@ -706,9 +799,12 @@ class GeminiRestClient(
                     emit(LlmStreamEvent.Error("Empty response"))
                     return@flow
                 }
+                emit(LlmStreamEvent.HttpResponse(resp.code))
                 var inTokens = 0
                 var outTokens = 0
-                BufferedReader(InputStreamReader(body.byteStream())).useLines { lines ->
+                var sawAnyContent = false
+                var finishReason: String? = null
+                BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).useLines { lines ->
                     for (line in lines) {
                         if (!line.startsWith("data:")) continue
                         val data = line.removePrefix("data:").trim()
@@ -718,14 +814,21 @@ class GeminiRestClient(
                             inTokens = usage["promptTokenCount"]?.jsonPrimitive?.intOrNull ?: inTokens
                             outTokens = usage["candidatesTokenCount"]?.jsonPrimitive?.intOrNull ?: outTokens
                         }
-                        val parts = obj["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-                            ?.get("content")?.jsonObject?.get("parts")?.jsonArray ?: continue
+                        val cand = obj["candidates"]?.jsonArray?.firstOrNull()?.jsonObject ?: continue
+                        cand["finishReason"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }?.let {
+                            finishReason = it
+                        }
+                        val parts = cand["content"]?.jsonObject?.get("parts")?.jsonArray ?: continue
                         parts.forEach { part ->
                             val po = part.jsonObject
-                            po["text"]?.jsonPrimitive?.contentOrNull?.let { emit(LlmStreamEvent.TextDelta(it)) }
+                            po["text"]?.jsonPrimitive?.contentOrNull?.let {
+                                sawAnyContent = true
+                                emit(LlmStreamEvent.TextDelta(it))
+                            }
                             po["functionCall"]?.jsonObject?.let { fc ->
                                 val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@let
                                 val args = fc["args"]?.toString() ?: "{}"
+                                sawAnyContent = true
                                 emit(
                                     LlmStreamEvent.ToolCallReady(
                                         ToolCallRequest(
@@ -748,7 +851,12 @@ class GeminiRestClient(
                         )
                     )
                 )
-                emit(LlmStreamEvent.Completed("stop"))
+                if (!sawAnyContent) {
+                    val reasonPart = finishReason?.let { " (finishReason=$it)" }.orEmpty()
+                    emit(LlmStreamEvent.Error("Empty response stream$reasonPart from ${profile.name}", resp.code))
+                    return@flow
+                }
+                emit(LlmStreamEvent.Completed(finishReason ?: "interrupted"))
             }
         } catch (ce: CancellationException) {
             throw ce

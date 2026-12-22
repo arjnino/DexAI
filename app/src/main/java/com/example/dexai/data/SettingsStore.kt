@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.dexai.core.security.ControlTier
 import com.example.dexai.core.security.TierPolicyMatrix
+import com.example.dexai.selfdev.BuildBridgeClient
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -22,7 +23,13 @@ data class AppPreferences(
     val rootEnabled: Boolean = false, // Optional Tier 3 OFF by default
     val volumeKillSwitchEnabled: Boolean = true,
     val targetDisplayId: Int = 0,
-    val policyMatrix: TierPolicyMatrix = TierPolicyMatrix()
+    val policyMatrix: TierPolicyMatrix = TierPolicyMatrix(),
+    val buildBridgeUrl: String = BuildBridgeClient.DEFAULT_URL,
+    val lastSessionId: String = "",
+    val lastProviderId: String = "",
+    val lastModelOverride: String = "",
+    val lastTaskStatus: String = "",
+    val forceVisionProviderIds: Set<String> = emptySet()
 )
 
 class SettingsStore(private val context: Context) {
@@ -36,6 +43,12 @@ class SettingsStore(private val context: Context) {
         val VOL_KILL = booleanPreferencesKey("volume_kill_switch")
         val DISPLAY_ID = intPreferencesKey("target_display_id")
         val POLICY_JSON = stringPreferencesKey("policy_matrix_json")
+        val BUILD_BRIDGE_URL = stringPreferencesKey("build_bridge_url")
+        val LAST_SESSION_ID = stringPreferencesKey("last_session_id")
+        val LAST_PROVIDER_ID = stringPreferencesKey("last_provider_id")
+        val LAST_MODEL_OVERRIDE = stringPreferencesKey("last_model_override")
+        val LAST_TASK_STATUS = stringPreferencesKey("last_task_status")
+        val FORCE_VISION_IDS = androidx.datastore.preferences.core.stringSetPreferencesKey("force_vision_provider_ids")
     }
 
     val preferences: Flow<AppPreferences> = context.dexAiDataStore.data.map { prefs ->
@@ -54,7 +67,13 @@ class SettingsStore(private val context: Context) {
             rootEnabled = prefs[Keys.ROOT] ?: false,
             volumeKillSwitchEnabled = prefs[Keys.VOL_KILL] ?: true,
             targetDisplayId = prefs[Keys.DISPLAY_ID] ?: 0,
-            policyMatrix = matrix
+            policyMatrix = matrix,
+            buildBridgeUrl = prefs[Keys.BUILD_BRIDGE_URL] ?: BuildBridgeClient.DEFAULT_URL,
+            lastSessionId = prefs[Keys.LAST_SESSION_ID] ?: "",
+            lastProviderId = prefs[Keys.LAST_PROVIDER_ID] ?: "",
+            lastModelOverride = prefs[Keys.LAST_MODEL_OVERRIDE] ?: "",
+            lastTaskStatus = prefs[Keys.LAST_TASK_STATUS] ?: "",
+            forceVisionProviderIds = prefs[Keys.FORCE_VISION_IDS] ?: emptySet()
         )
     }
 
@@ -84,5 +103,33 @@ class SettingsStore(private val context: Context) {
 
     suspend fun savePolicyMatrix(matrix: TierPolicyMatrix) {
         context.dexAiDataStore.edit { it[Keys.POLICY_JSON] = json.encodeToString(matrix) }
+    }
+
+    suspend fun setBuildBridgeUrl(url: String) {
+        context.dexAiDataStore.edit { it[Keys.BUILD_BRIDGE_URL] = url.trim() }
+    }
+
+    suspend fun setLastSessionId(sessionId: String) {
+        context.dexAiDataStore.edit { it[Keys.LAST_SESSION_ID] = sessionId }
+    }
+
+    suspend fun setLastProviderSelection(providerId: String?, modelOverride: String?) {
+        context.dexAiDataStore.edit {
+            it[Keys.LAST_PROVIDER_ID] = providerId.orEmpty()
+            it[Keys.LAST_MODEL_OVERRIDE] = modelOverride.orEmpty()
+        }
+    }
+
+    suspend fun setLastTaskStatus(status: String) {
+        context.dexAiDataStore.edit { it[Keys.LAST_TASK_STATUS] = status }
+    }
+
+    suspend fun setProviderForceVision(providerId: String, enabled: Boolean) {
+        if (providerId.isBlank()) return
+        context.dexAiDataStore.edit { prefs ->
+            val current = prefs[Keys.FORCE_VISION_IDS]?.toMutableSet() ?: mutableSetOf()
+            if (enabled) current.add(providerId) else current.remove(providerId)
+            prefs[Keys.FORCE_VISION_IDS] = current
+        }
     }
 }

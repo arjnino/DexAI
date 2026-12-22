@@ -76,11 +76,23 @@ object RiskClassifier {
     fun classify(toolName: String, argsJson: String): RiskCategory {
         val combined = "$toolName $argsJson"
         return when (toolName.lowercase()) {
-            "read_screen", "screenshot", "list_displays", "clipboard_read", "list_notifications", "file_read", "file_list" ->
+            "read_screen", "screenshot", "list_displays", "clipboard_read", "list_notifications",
+            "file_read", "file_list", "file_search", "file_tree", "syntax_check",
+            "read_diagnostics", "read_logcat", "apk_verify", "open_sandbox_window" ->
                 RiskCategory.LOW_OBSERVE
             "file_delete" -> RiskCategory.DELETE_DATA
-            "file_write", "file_patch" -> if (deleteRegex.containsMatchIn(argsJson)) RiskCategory.DELETE_DATA else RiskCategory.FILE_WRITE
-            "shell" -> when {
+            "file_write", "file_patch", "patch_file", "sync_to_build_server", "download_apk", "write_build_server_script", "apk_backup" ->
+                if (deleteRegex.containsMatchIn(argsJson)) RiskCategory.DELETE_DATA else RiskCategory.FILE_WRITE
+            "web_search", "fetch_url" -> RiskCategory.NETWORK_INTENT
+            "apk_install", "apk_rollback" -> RiskCategory.INSTALL_APP
+            "repo_snapshot", "git" -> when {
+                Regex("""\b(rollback|reset|revert|clean)\b""", RegexOption.IGNORE_CASE).containsMatchIn(argsJson) ->
+                    RiskCategory.DELETE_DATA
+                Regex("""\b(commit|init|checkout|branch\s+-|add)\b""", RegexOption.IGNORE_CASE).containsMatchIn(argsJson) ->
+                    RiskCategory.FILE_WRITE
+                else -> RiskCategory.LOW_OBSERVE
+            }
+            "shell", "build_exec" -> when {
                 deleteRegex.containsMatchIn(argsJson) -> RiskCategory.DELETE_DATA
                 installRegex.containsMatchIn(argsJson) -> RiskCategory.INSTALL_APP
                 permRegex.containsMatchIn(argsJson) -> RiskCategory.PERMISSION_CHANGE

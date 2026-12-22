@@ -119,6 +119,58 @@ class OpenAiClientAndFilterTest {
     }
 
     @Test
+    fun `sse stream decodes long Georgian UTF-8 text split mid-codepoint without truncation or mojibake`() = runBlocking {
+        val georgian = "გამარჯობა, ეს არის გრძელი ქართული ტესტირების ტექსტი Samsung DeX გარემოში — ჭყონია, ღამე, ძალიან, წყალი. ".repeat(28)
+        val chunks = georgian.chunked(23)
+        val ssePayload = buildString {
+            chunks.forEach { piece ->
+                val escaped = piece.replace("\\", "\\\\").replace("\"", "\\\"")
+                append("data: {\"choices\":[{\"delta\":{\"content\":\"$escaped\"}}]}\n\n")
+            }
+            append("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+            append("data: [DONE]\n\n")
+        }.toByteArray(Charsets.UTF_8)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        server.createContext("/v1/chat/completions") { ex ->
+            ex.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
+            ex.sendResponseHeaders(200, 0) // chunked transfer encoding
+            ex.responseBody.use { out ->
+                // Intentionally split 3-byte Georgian UTF-8 characters across small odd-sized byte slices
+                var pos = 0
+                while (pos < ssePayload.size) {
+                    val end = (pos + 5).coerceAtMost(ssePayload.size)
+                    out.write(ssePayload, pos, end - pos)
+                    out.flush()
+                    pos = end
+                }
+            }
+        }
+        server.start()
+        try {
+            val profile = ProviderProfile(
+                id = "ka-utf8-test",
+                name = "KaMock",
+                kind = ProviderKind.OPENAI_COMPATIBLE,
+                authMode = AuthMode.NONE_LOCAL,
+                baseUrl = "http://127.0.0.1:$port/v1",
+                defaultModel = "m"
+            )
+            val events = createLlmClient(profile, null).streamChat(
+                LlmRequest("m", "", listOf(LlmMessage(LlmRole.USER, "მოყევი")))
+            ).toList()
+            val reconstructed = events.filterIsInstance<LlmStreamEvent.TextDelta>().joinToString("") { it.text }
+            val completed = events.filterIsInstance<LlmStreamEvent.Completed>().firstOrNull()
+            assertFalse("Must not contain UTF-8 replacement character", reconstructed.contains('\uFFFD'))
+            assertEquals(georgian, reconstructed)
+            assertEquals("stop", completed?.stopReason)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun `live nvidia nim test connection streaming and tool calling`() = runBlocking {
         val key = System.getenv("NVIDIA_TEST_KEY")
         assumeTrue("Skipping live NVIDIA NIM test (NVIDIA_TEST_KEY env var not set)", !key.isNullOrBlank())

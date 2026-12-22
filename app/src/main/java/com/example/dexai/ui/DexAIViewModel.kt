@@ -34,19 +34,35 @@ import com.example.dexai.data.McpServerEntity
 import com.example.dexai.data.MessageEntity
 import com.example.dexai.data.SessionEntity
 import com.example.dexai.display.TargetDisplay
+import com.example.dexai.selfdev.ApkBackupMeta
+import com.example.dexai.selfdev.AutoAuditSummary
+import com.example.dexai.selfdev.BuildBridgeClient
+import com.example.dexai.selfdev.BuildBridgeState
+import com.example.dexai.selfdev.EvolutionProposal
+import com.example.dexai.selfdev.ProposalStatus
+import com.example.dexai.selfdev.WebSearchResult
 import com.example.dexai.terminal.TerminalTabState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
-enum class DexTab { AGENT, TERMINAL, PROVIDERS, SECURITY }
+enum class DexTab { AGENT, TERMINAL, PROVIDERS, EVOLUTION, SECURITY }
 
 data class PendingOAuthFlow(
     val profile: ProviderProfile,
@@ -63,6 +79,36 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
     val terminalManager = app.terminalManager
     val agentEngine = app.agentEngine
     val toolRegistry = app.toolRegistry
+    val diagnostics = app.diagnostics
+    val diagnosticEvents = diagnostics.recentEvents
+    val buildBridge = app.buildBridgeClient
+    val selfUpdate = app.selfUpdateManager
+    val evolution = app.evolutionManager
+    val webResearch = app.webResearchTools
+    val buildBridgeState: StateFlow<BuildBridgeState> = buildBridge.state
+    val evolutionProposals: StateFlow<List<EvolutionProposal>> = evolution.proposals
+    val auditSummary: StateFlow<AutoAuditSummary> = evolution.auditSummary
+
+    private val _researchResults = MutableStateFlow<List<WebSearchResult>>(emptyList())
+    val researchResults: StateFlow<List<WebSearchResult>> = _researchResults.asStateFlow()
+
+    private val _isResearching = MutableStateFlow(false)
+    val isResearching: StateFlow<Boolean> = _isResearching.asStateFlow()
+
+    private val viewJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    private val _backupMeta = MutableStateFlow<ApkBackupMeta?>(selfUpdate.getCurrentBackupMeta())
+    val backupMeta: StateFlow<ApkBackupMeta?> = _backupMeta.asStateFlow()
+
+    private val _canInstallPackages = MutableStateFlow(selfUpdate.canRequestPackageInstalls())
+    val canInstallPackages: StateFlow<Boolean> = _canInstallPackages.asStateFlow()
+
+    private val _hasBuildBridgeToken = MutableStateFlow(app.vault.hasSecret(DexAIApplication.BUILD_BRIDGE_TOKEN_SLOT))
+    val hasBuildBridgeToken: StateFlow<Boolean> = _hasBuildBridgeToken.asStateFlow()
+
+    private val isDispatchingPrompt = AtomicBoolean(false)
+    @Volatile private var lastDispatchedText: String = ""
+    @Volatile private var lastDispatchedAtMs: Long = 0L
 
     private val _selectedTab = MutableStateFlow(DexTab.AGENT)
     val selectedTab: StateFlow<DexTab> = _selectedTab.asStateFlow()
@@ -131,6 +177,8 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settings.preferences.collect { p ->
                 app.volumeKillSwitchEnabled = p.volumeKillSwitchEnabled
+                app.latestBuildBridgeUrl = p.buildBridgeUrl
+                app.forceVisionProviderIds = p.forceVisionProviderIds
                 refreshTierStatus(p.rootEnabled)
             }
         }
@@ -146,6 +194,8 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
             syncAllMcpServersSilently()
         }
         viewModelScope.launch {
+            val savedPrefs = settings.preferences.first()
+            app.latestBuildBridgeUrl = savedPrefs.buildBridgeUrl
             val preloaded = listOf(
                 BuildConfig.nvidia1,
                 BuildConfig.nvidia2,
@@ -154,16 +204,40 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
             if (repo.ensureDefaultNvidiaProvider(preloaded)) {
                 _credentialsVersion.value++
             }
-            if (sessions.value.isEmpty()) {
-                val created = repo.createSession(
-                    title = "Session 1",
-                    tier = prefs.value.defaultTier,
-                    displayId = displayManager.selectedDisplayId.value
-                )
-                _activeSessionId.value = created.id
-            } else {
-                _activeSessionId.value = sessions.value.first().id
+            val currentProviders = repo.getProvidersOnce()
+            if (savedPrefs.lastProviderId.isNotBlank() && currentProviders.any { it.id == savedPrefs.lastProviderId }) {
+                _selectedProviderId.value = savedPrefs.lastProviderId
+                _selectedModelOverride.value = savedPrefs.lastModelOverride.ifBlank { null }
             }
+            val allSessions = sessions.value
+            val restoredSession = savedPrefs.lastSessionId.takeIf { it.isNotBlank() }?.let { id ->
+                allSessions.firstOrNull { it.id == id } ?: repo.getSession(id)
+            }
+            when {
+                restoredSession != null -> {
+                    _activeSessionId.value = restoredSession.id
+                    runCatching { ControlTier.valueOf(restoredSession.controlTier) }.getOrNull()?.let { _sessionTier.value = it }
+                    displayManager.selectDisplay(restoredSession.targetDisplayId)
+                    if (_selectedProviderId.value == null) {
+                        _selectedProviderId.value = restoredSession.providerId
+                        _selectedModelOverride.value = restoredSession.modelOverride
+                    }
+                }
+                allSessions.isEmpty() -> {
+                    val created = repo.createSession(
+                        title = "Session 1",
+                        tier = savedPrefs.defaultTier,
+                        displayId = displayManager.selectedDisplayId.value
+                    )
+                    _activeSessionId.value = created.id
+                    settings.setLastSessionId(created.id)
+                }
+                else -> {
+                    _activeSessionId.value = allSessions.first().id
+                    settings.setLastSessionId(allSessions.first().id)
+                }
+            }
+            refreshSelfDevStatus()
         }
     }
 
@@ -172,6 +246,9 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
         if (tab == DexTab.SECURITY) {
             runCatching { refreshDisplays() }
             runCatching { refreshTierStatus(prefs.value.rootEnabled) }
+            runCatching { refreshSelfDevStatus() }
+        } else if (tab == DexTab.EVOLUTION) {
+            runCatching { refreshSelfDevStatus() }
         }
     }
 
@@ -239,6 +316,7 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
                 modelOverride = _selectedModelOverride.value
             )
             _activeSessionId.value = s.id
+            settings.setLastSessionId(s.id)
         }
     }
 
@@ -248,6 +326,10 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
         displayManager.selectDisplay(session.targetDisplayId)
         _selectedProviderId.value = session.providerId
         _selectedModelOverride.value = session.modelOverride
+        viewModelScope.launch {
+            settings.setLastSessionId(session.id)
+            settings.setLastProviderSelection(session.providerId, session.modelOverride)
+        }
     }
 
     fun deleteSession(sessionId: String) {
@@ -255,9 +337,11 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
             repo.deleteSession(sessionId)
             if (_activeSessionId.value == sessionId) {
                 val next = sessions.value.firstOrNull { it.id != sessionId }
-                _activeSessionId.value = next?.id ?: repo.createSession(
+                val targetId = next?.id ?: repo.createSession(
                     "Task 1", _sessionTier.value, displayManager.selectedDisplayId.value
                 ).id
+                _activeSessionId.value = targetId
+                settings.setLastSessionId(targetId)
             }
         }
     }
@@ -265,41 +349,322 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
     fun selectProviderAndModel(providerId: String?, model: String?) {
         _selectedProviderId.value = providerId
         _selectedModelOverride.value = model
+        viewModelScope.launch {
+            settings.setLastProviderSelection(providerId, model)
+        }
     }
 
     fun sendAgentPrompt(prompt: String) {
         val trimmed = prompt.trim()
         if (trimmed.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (trimmed == lastDispatchedText && now - lastDispatchedAtMs < 1200L) return
+        if (!isDispatchingPrompt.compareAndSet(false, true)) return
+        lastDispatchedText = trimmed
+        lastDispatchedAtMs = now
         viewModelScope.launch {
-            val sid = _activeSessionId.value ?: repo.createSession(
-                title = trimmed.take(28),
-                tier = _sessionTier.value,
-                displayId = displayManager.selectedDisplayId.value
-            ).id.also { _activeSessionId.value = it }
+            try {
+                val sid = _activeSessionId.value ?: repo.createSession(
+                    title = trimmed.take(28),
+                    tier = _sessionTier.value,
+                    displayId = displayManager.selectedDisplayId.value
+                ).id.also { _activeSessionId.value = it }
 
-            val existing = repo.getSession(sid)
-            if (existing != null && (existing.title.startsWith("Session ") || existing.title.startsWith("Task "))) {
-                repo.updateSession(existing.copy(title = trimmed.take(32), updatedAt = System.currentTimeMillis()))
+                val existing = repo.getSession(sid)
+                if (existing != null && (existing.title.startsWith("Session ") || existing.title.startsWith("Task "))) {
+                    repo.updateSession(existing.copy(title = trimmed.take(32), updatedAt = System.currentTimeMillis()))
+                }
+
+                val enabled = repo.getProvidersOnce().filter { it.enabled }
+                if (enabled.isEmpty()) {
+                    showToast("No provider configured — open Providers to add one.")
+                } else if (enabled.none { repo.hasProviderCredential(it) }) {
+                    showToast("Add an API key in Providers → Edit first.")
+                }
+
+                settings.setLastSessionId(sid)
+                settings.setLastTaskStatus("RUNNING")
+                agentEngine.runTask(
+                    sessionId = sid,
+                    userPrompt = trimmed,
+                    tier = _sessionTier.value,
+                    displayId = displayManager.selectedDisplayId.value,
+                    preferredProviderId = _selectedProviderId.value,
+                    modelOverride = _selectedModelOverride.value,
+                    policyMatrix = prefs.value.policyMatrix,
+                    rootEnabledByUser = prefs.value.rootEnabled
+                )
+            } finally {
+                isDispatchingPrompt.set(false)
             }
-
-            val enabled = repo.getProvidersOnce().filter { it.enabled }
-            if (enabled.isEmpty()) {
-                showToast("No provider configured — open Providers to add one.")
-            } else if (enabled.none { repo.hasProviderCredential(it) }) {
-                showToast("Add an API key in Providers → Edit first.")
-            }
-
-            agentEngine.runTask(
-                sessionId = sid,
-                userPrompt = trimmed,
-                tier = _sessionTier.value,
-                displayId = displayManager.selectedDisplayId.value,
-                preferredProviderId = _selectedProviderId.value,
-                modelOverride = _selectedModelOverride.value,
-                policyMatrix = prefs.value.policyMatrix,
-                rootEnabledByUser = prefs.value.rootEnabled
-            )
         }
+    }
+
+    fun retryLastPrompt() {
+        val sid = _activeSessionId.value ?: return
+        if (!isDispatchingPrompt.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                val lastUser = repo.getMessages(sid).lastOrNull { it.role == "USER" }?.content ?: return@launch
+                agentEngine.runTask(
+                    sessionId = sid,
+                    userPrompt = lastUser,
+                    tier = _sessionTier.value,
+                    displayId = displayManager.selectedDisplayId.value,
+                    preferredProviderId = _selectedProviderId.value,
+                    modelOverride = _selectedModelOverride.value,
+                    policyMatrix = prefs.value.policyMatrix,
+                    rootEnabledByUser = prefs.value.rootEnabled,
+                    recordUserMessage = false
+                )
+            } finally {
+                isDispatchingPrompt.set(false)
+            }
+        }
+    }
+
+    fun continueResponse() {
+        val sid = _activeSessionId.value ?: return
+        if (!isDispatchingPrompt.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                agentEngine.runTask(
+                    sessionId = sid,
+                    userPrompt = "Continue strictly from where your previous response stopped, without repeating previous text.",
+                    tier = _sessionTier.value,
+                    displayId = displayManager.selectedDisplayId.value,
+                    preferredProviderId = _selectedProviderId.value,
+                    modelOverride = _selectedModelOverride.value,
+                    policyMatrix = prefs.value.policyMatrix,
+                    rootEnabledByUser = prefs.value.rootEnabled
+                )
+            } finally {
+                isDispatchingPrompt.set(false)
+            }
+        }
+    }
+
+    fun openSandboxWindow(displayId: Int = displayManager.selectedDisplayId.value) {
+        viewModelScope.launch {
+            val res = toolRegistry.execute(
+                toolName = "open_sandbox_window",
+                argumentsJson = """{"displayId":"$displayId","title":"DeX Self-Test"}""",
+                tier = ControlTier.TIER_1_ACCESSIBILITY,
+                displayId = displayId,
+                rootEnabledByUser = false
+            )
+            res.onSuccess { showToast("Sandbox window opened on display #$displayId") }
+                .onFailure { showToast("Could not open sandbox: ${it.message}") }
+        }
+    }
+
+    fun clearDiagnostics() {
+        diagnostics.clear()
+    }
+
+    fun refreshSelfDevStatus() {
+        _backupMeta.value = selfUpdate.getCurrentBackupMeta()
+        _canInstallPackages.value = selfUpdate.canRequestPackageInstalls()
+        _hasBuildBridgeToken.value = app.vault.hasSecret(DexAIApplication.BUILD_BRIDGE_TOKEN_SLOT)
+    }
+
+    fun saveBuildBridgeConfig(url: String, token: String) {
+        val cleanUrl = url.trim().ifBlank { BuildBridgeClient.DEFAULT_URL }
+        val check = UrlPolicyValidator.validateEndpoint(cleanUrl)
+        if (check is UrlValidationResult.Invalid) {
+            showToast("Invalid Build Bridge URL: ${check.reason}")
+            return
+        }
+        val normalized = (check as UrlValidationResult.Valid).normalizedUrl.trimEnd('/')
+        app.latestBuildBridgeUrl = normalized
+        viewModelScope.launch {
+            settings.setBuildBridgeUrl(normalized)
+            if (token.isNotBlank()) {
+                app.vault.putSecret(DexAIApplication.BUILD_BRIDGE_TOKEN_SLOT, token.trim())
+            }
+            _hasBuildBridgeToken.value = app.vault.hasSecret(DexAIApplication.BUILD_BRIDGE_TOKEN_SLOT)
+            showToast("Saved Build Bridge: $normalized")
+        }
+    }
+
+    fun clearBuildBridgeToken() {
+        app.vault.removeSecret(DexAIApplication.BUILD_BRIDGE_TOKEN_SLOT)
+        _hasBuildBridgeToken.value = false
+        showToast("Build Bridge token removed from Keystore")
+    }
+
+    fun checkBuildBridgeHealth() {
+        viewModelScope.launch {
+            val token = app.vault.getSecret(DexAIApplication.BUILD_BRIDGE_TOKEN_SLOT)
+            val summary = buildBridge.checkHealth(app.latestBuildBridgeUrl, token)
+            showToast(summary.take(120))
+        }
+    }
+
+    fun runBuildCommand(command: String) {
+        viewModelScope.launch {
+            val token = app.vault.getSecret(DexAIApplication.BUILD_BRIDGE_TOKEN_SLOT)
+            val res = buildBridge.runCommand(app.latestBuildBridgeUrl, token, command)
+            res.onFailure { showToast("Build bridge error: ${it.message}") }
+        }
+    }
+
+    fun cancelBuildCommand() {
+        viewModelScope.launch {
+            val token = app.vault.getSecret(DexAIApplication.BUILD_BRIDGE_TOKEN_SLOT)
+            buildBridge.cancel(app.latestBuildBridgeUrl, token)
+        }
+    }
+
+    fun writeBuildServerScript() {
+        viewModelScope.launch {
+            val res = toolRegistry.execute(
+                toolName = "write_build_server_script",
+                argumentsJson = "{}",
+                tier = ControlTier.TIER_1_ACCESSIBILITY,
+                displayId = displayManager.selectedDisplayId.value,
+                rootEnabledByUser = false
+            )
+            res.onSuccess { showToast("Saved dexai-build-server.py to workspace") }
+                .onFailure { showToast("Failed: ${it.message}") }
+        }
+    }
+
+    fun backupCurrentApk() {
+        viewModelScope.launch {
+            selfUpdate.backupCurrentApk()
+                .onSuccess { meta ->
+                    _backupMeta.value = meta
+                    showToast("Backed up v${meta.versionName} (${meta.versionCode})")
+                }
+                .onFailure { err ->
+                    showToast("Backup failed: ${err.message}")
+                }
+        }
+    }
+
+    fun rollbackApk() {
+        selfUpdate.rollbackToBackup()
+            .onSuccess { showToast(it) }
+            .onFailure { showToast("Rollback failed: ${it.message}") }
+    }
+
+    fun openInstallPermissionSettings() {
+        selfUpdate.openInstallPermissionSettings()
+    }
+
+    fun runAutoAudit() {
+        val summary = evolution.runAutoAudit(
+            events = diagnosticEvents.value,
+            bridgeState = buildBridgeState.value,
+            hasBackup = _backupMeta.value != null
+        )
+        showToast("Audit complete: ${summary.createdProposals} new proposal(s) from ${summary.totalEvents} events")
+    }
+
+    fun searchEvolutionWeb(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty() || _isResearching.value) return
+        _isResearching.value = true
+        viewModelScope.launch {
+            try {
+                webResearch.search(clean, maxResults = 6)
+                    .onSuccess { list ->
+                        _researchResults.value = list
+                        if (list.isEmpty()) showToast("No allowlisted results found for '$clean'")
+                    }
+                    .onFailure { err ->
+                        showToast("Research blocked/failed: ${err.message}")
+                    }
+            } finally {
+                _isResearching.value = false
+            }
+        }
+    }
+
+    fun addProposalFromResult(res: WebSearchResult) {
+        val added = evolution.addProposal(
+            EvolutionProposal(
+                title = "Apply finding: ${res.title.take(60)}",
+                rationale = res.snippet.ifBlank { "Reviewed reference from allowlisted research." },
+                sourceUrl = res.url,
+                suggestedPrompt = "Fetch ${res.url} using fetch_url, analyze how it applies to DexAI, propose a minimal patch with patch_file, verify syntax, sync_to_build_server, and build a side-by-side .dev APK (build_as_dev=true).",
+                severity = "LOW"
+            )
+        )
+        showToast(if (added) "Added to Evolution Queue" else "Proposal already in queue")
+    }
+
+    fun approveAndBuildDev(proposal: EvolutionProposal) {
+        evolution.updateStatus(proposal.id, ProposalStatus.APPROVED, "Sent to Agent")
+        _selectedTab.value = DexTab.AGENT
+        sendAgentPrompt(proposal.suggestedPrompt)
+    }
+
+    fun buildDevOnly(proposal: EvolutionProposal) {
+        evolution.updateStatus(proposal.id, ProposalStatus.BUILDING_DEV, "Building .dev APK via Build Bridge…")
+        viewModelScope.launch {
+            val token = app.vault.getSecret(DexAIApplication.BUILD_BRIDGE_TOKEN_SLOT)
+            val res = buildBridge.runCommand(
+                baseUrl = app.latestBuildBridgeUrl,
+                token = token,
+                command = "./gradlew assembleDebug --console=plain",
+                timeoutSec = 300,
+                buildAsDev = true
+            )
+            res.onSuccess { output ->
+                if (!output.contains("[Build Bridge exit=0]")) {
+                    val note = output.lineSequence().firstOrNull { it.startsWith("Last error:") }?.take(120) ?: "Build returned non-zero exit code"
+                    evolution.updateStatus(proposal.id, ProposalStatus.APPROVED, note)
+                    showToast("Dev build failed: $note")
+                    return@onSuccess
+                }
+                val listRes = buildBridge.listArtifacts(app.latestBuildBridgeUrl, token)
+                val remoteApk = listRes.getOrNull()?.let { raw ->
+                    runCatching {
+                        val arr = viewJson.parseToJsonElement(raw).jsonObject["dev"]?.jsonArray.orEmpty()
+                        arr.map { it.jsonObject }
+                            .maxByOrNull { it["mtime"]?.jsonPrimitive?.intOrNull ?: 0 }
+                            ?.get("name")?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()
+                }
+                if (remoteApk.isNullOrBlank()) {
+                    evolution.updateStatus(proposal.id, ProposalStatus.BUILT_DEV, "Build passed (no .apk found in /artifacts)")
+                    showToast("Dev build finished, but no APK was listed")
+                    return@onSuccess
+                }
+                val dest = File(app.workspaceRoot, com.example.dexai.control.ToolRegistry.DEV_APK_REL_PATH)
+                buildBridge.downloadArtifact(app.latestBuildBridgeUrl, token, "dev", remoteApk, dest)
+                    .onSuccess { saved ->
+                        val kb = saved.length() / 1024
+                        evolution.updateStatus(proposal.id, ProposalStatus.BUILT_DEV, "Ready: dexai-dev-latest.apk ($kb KB)")
+                        showToast("Downloaded DexAI Dev APK ($kb KB) — tap Install .dev")
+                    }
+                    .onFailure { err ->
+                        evolution.updateStatus(proposal.id, ProposalStatus.APPROVED, "Download failed: ${err.message?.take(80)}")
+                        showToast("Dev APK download failed: ${err.message}")
+                    }
+            }.onFailure { err ->
+                evolution.updateStatus(proposal.id, ProposalStatus.APPROVED, "Bridge error: ${err.message?.take(80)}")
+                showToast("Build bridge error: ${err.message}")
+            }
+        }
+    }
+
+    fun installDevApk() {
+        val devApk = File(app.workspaceRoot, com.example.dexai.control.ToolRegistry.DEV_APK_REL_PATH)
+        if (!devApk.exists()) {
+            showToast("No DexAI Dev APK downloaded yet. Run Build .dev first.")
+            return
+        }
+        selfUpdate.launchInstaller(devApk)
+            .onSuccess { showToast(it) }
+            .onFailure { showToast("Install failed: ${it.message}") }
+    }
+
+    fun rejectProposal(proposal: EvolutionProposal) {
+        evolution.updateStatus(proposal.id, ProposalStatus.REJECTED, "Rejected by user")
+        showToast("Proposal rejected")
     }
 
     fun emergencyStop() = agentEngine.emergencyStop()
@@ -311,6 +676,13 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setProviderForceVision(providerId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            settings.setProviderForceVision(providerId, enabled)
+            showToast(if (enabled) "Force Vision enabled" else "Force Vision disabled")
+        }
+    }
+
     fun saveApiProvider(
         name: String,
         kind: ProviderKind,
@@ -319,7 +691,8 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
         apiKeys: List<String>,
         replaceKeys: Boolean = false,
         existingId: String? = null,
-        availableModels: List<String> = emptyList()
+        availableModels: List<String> = emptyList(),
+        forceVision: Boolean = false
     ): String? {
         val validation = UrlPolicyValidator.validateEndpoint(baseUrl)
         if (validation is UrlValidationResult.Invalid) {
@@ -362,6 +735,7 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
                 apiKeys = cleanedKeys,
                 replaceKeys = replaceKeys
             )
+            settings.setProviderForceVision(profile.id, forceVision)
             _credentialsVersion.value++
             if (_selectedProviderId.value == null) _selectedProviderId.value = profile.id
             if (_selectedProviderId.value == profile.id && _selectedModelOverride.value == null) {
@@ -629,6 +1003,7 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteProvider(id: String) {
         viewModelScope.launch {
             repo.deleteProvider(id)
+            settings.setProviderForceVision(id, false)
             _credentialsVersion.value++
             if (_selectedProviderId.value == id) _selectedProviderId.value = null
         }

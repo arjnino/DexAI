@@ -32,6 +32,8 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -80,6 +83,7 @@ import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.WarningAmber
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProvidersScreen(
     providers: List<ProviderProfile>,
@@ -97,8 +101,11 @@ fun ProvidersScreen(
         apiKeys: List<String>,
         replaceKeys: Boolean,
         existingId: String?,
-        availableModels: List<String>
+        availableModels: List<String>,
+        forceVision: Boolean
     ) -> String?,
+    forceVisionProviderIds: Set<String> = emptySet(),
+    onToggleForceVision: (providerId: String, enabled: Boolean) -> Unit = { _, _ -> },
     onTestAndFetchDraft: suspend (
         existingId: String?,
         kind: ProviderKind,
@@ -198,12 +205,12 @@ fun ProvidersScreen(
     if (deviceCodeState != null) {
         AlertDialog(
             onDismissRequest = onDismissDeviceCode,
-            title = { Text("Device Code Sign-In") },
+            title = { Text(tr(R.string.device_code_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Visit:", style = MaterialTheme.typography.labelSmall)
+                    Text(tr(R.string.device_code_visit), style = MaterialTheme.typography.labelSmall)
                     Text(deviceCodeState.verificationUri, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Text("Enter code:", style = MaterialTheme.typography.labelSmall)
+                    Text(tr(R.string.device_code_enter), style = MaterialTheme.typography.labelSmall)
                     Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                         Text(
                             deviceCodeState.userCode,
@@ -211,7 +218,7 @@ fun ProvidersScreen(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                         )
                     }
-                    Text("Waiting for authorization…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr(R.string.device_code_waiting), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = { OutlinedButton(onClick = onDismissDeviceCode) { Text(tr(R.string.wizard_cancel)) } }
@@ -222,6 +229,7 @@ fun ProvidersScreen(
         ProviderWizardDialog(
             editing = editingProvider,
             existingKeyCount = editingProvider?.let(keyCountFor) ?: 0,
+            initialForceVision = editingProvider?.id?.let { it in forceVisionProviderIds } ?: false,
             defaultModelFor = defaultModelFor,
             onDismiss = {
                 showAddWizard = false
@@ -229,6 +237,7 @@ fun ProvidersScreen(
             },
             onTestAndFetch = onTestAndFetchDraft,
             onSaveApi = onSaveApiProvider,
+            onToggleForceVision = onToggleForceVision,
             onStartPkce = onStartOAuthPkce,
             onStartDevice = onStartDeviceCode
         )
@@ -386,7 +395,10 @@ fun ProvidersScreen(
                                 )
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             OutlinedButton(onClick = { onTestProvider(p) }) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -397,6 +409,20 @@ fun ProvidersScreen(
                                 Spacer(Modifier.width(4.dp))
                                 Text(tr(R.string.providers_edit))
                             }
+                            val isForced = p.id in forceVisionProviderIds
+                            FilterChip(
+                                selected = isForced,
+                                onClick = { onToggleForceVision(p.id, !isForced) },
+                                leadingIcon = {
+                                    Icon(
+                                        if (isForced) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text(tr(R.string.providers_force_vision_chip), style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                modifier = Modifier.testTag("force_vision_chip_${p.id}")
+                            )
                         }
                     }
                 }
@@ -485,10 +511,12 @@ fun ProvidersScreen(
 private fun ProviderWizardDialog(
     editing: ProviderProfile?,
     existingKeyCount: Int,
+    initialForceVision: Boolean,
     defaultModelFor: (ProviderKind) -> String,
     onDismiss: () -> Unit,
     onTestAndFetch: suspend (String?, ProviderKind, String, List<String>) -> ConnectionTestResult,
-    onSaveApi: (String, ProviderKind, String, String, List<String>, Boolean, String?, List<String>) -> String?,
+    onSaveApi: (String, ProviderKind, String, String, List<String>, Boolean, String?, List<String>, Boolean) -> String?,
+    onToggleForceVision: (String, Boolean) -> Unit,
     onStartPkce: (android.content.Context, String, ProviderKind, String, String, String, String, String, String) -> String?,
     onStartDevice: (String, ProviderKind, String, String, String, String, String, String) -> String?
 ) {
@@ -516,6 +544,7 @@ private fun ProviderWizardDialog(
     var fetchedModels by remember { mutableStateOf(editing?.availableModels.orEmpty()) }
     var chatOnlyFilter by remember { mutableStateOf(true) }
     var modelSearch by remember { mutableStateOf("") }
+    var forceVision by remember(editing?.id, initialForceVision) { mutableStateOf(initialForceVision) }
 
     val apiKinds = listOf(
         ProviderKind.NVIDIA_NIM,
@@ -756,6 +785,29 @@ private fun ProviderWizardDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(tr(R.string.wizard_force_vision_label), style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            tr(R.string.wizard_force_vision_desc),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = forceVision,
+                        onCheckedChange = { checked ->
+                            forceVision = checked
+                            if (editing != null) onToggleForceVision(editing.id, checked)
+                        },
+                        modifier = Modifier.testTag("wizard_force_vision_switch")
+                    )
+                }
+
                 // Interactive fetched model picker with Chat-only toggle + search
                 if (fetchedModels.isNotEmpty()) {
                     Row(
@@ -837,7 +889,7 @@ private fun ProviderWizardDialog(
         confirmButton = {
             Button(onClick = {
                 val err = if (modeTab == 0) {
-                    onSaveApi(name, kind, baseUrl, model, apiKeyInputs.toList(), replaceKeys, editing?.id, fetchedModels)
+                    onSaveApi(name, kind, baseUrl, model, apiKeyInputs.toList(), replaceKeys, editing?.id, fetchedModels, forceVision)
                 } else if (kind == ProviderKind.CUSTOM_DEVICE_CODE) {
                     onStartDevice(name, kind, baseUrl, model, clientId, deviceUrl, tokenUrl, scopes)
                 } else {
@@ -872,12 +924,12 @@ private fun AddMcpDialog(
         title = { Text(tr(R.string.mcp_add)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Server Name") }, singleLine = true)
-                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("MCP HTTP Endpoint") }, singleLine = true)
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(tr(R.string.mcp_server_name)) }, singleLine = true)
+                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text(tr(R.string.mcp_endpoint_url)) }, singleLine = true)
                 OutlinedTextField(
                     value = token,
                     onValueChange = { token = it },
-                    label = { Text("Bearer Token (optional, Keystore)") },
+                    label = { Text(tr(R.string.mcp_bearer_token)) },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true
                 )

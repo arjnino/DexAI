@@ -1,16 +1,19 @@
 package com.example.dexai.agent
 
 import android.content.Context
+import com.example.dexai.control.PrivilegedTierDetector
+import com.example.dexai.control.TierStatusSnapshot
 import com.example.dexai.control.ToolRegistry
 import com.example.dexai.core.protocol.LlmMessage
-import com.example.dexai.core.protocol.LlmRole
+import com.example.dexai.core.protocol.LlmProviderClient
 import com.example.dexai.core.protocol.LlmRequest
+import com.example.dexai.core.protocol.LlmRole
 import com.example.dexai.core.protocol.LlmStreamEvent
+import com.example.dexai.core.protocol.ModelFilter
 import com.example.dexai.core.protocol.ProviderProfile
 import com.example.dexai.core.protocol.TokenCostEstimator
 import com.example.dexai.core.protocol.TokenUsage
 import com.example.dexai.core.protocol.ToolCallRequest
-import com.example.dexai.core.protocol.LlmProviderClient
 import com.example.dexai.core.protocol.createLlmClient
 import com.example.dexai.core.security.ControlTier
 import com.example.dexai.core.security.PolicyAction
@@ -19,6 +22,8 @@ import com.example.dexai.core.security.RiskClassifier
 import com.example.dexai.core.security.SecretRedactor
 import com.example.dexai.core.security.TierPolicyMatrix
 import com.example.dexai.data.DexAIRepository
+import com.example.dexai.diagnostics.DiagnosticEvent
+import com.example.dexai.diagnostics.DiagnosticsLogger
 import com.example.dexai.display.DisplayTargetManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -38,7 +43,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class PendingConfirmation(
     val id: String = UUID.randomUUID().toString(),
@@ -69,11 +78,13 @@ data class AgentRuntimeState(
 )
 
 /**
- * Local-first agent orchestrator running a Plan -> Act -> Observe loop with:
- * - provider-agnostic streaming + tool calling
- * - automatic fallback chain across configured providers
- * - parallel execution of concurrent read-only tool calls
- * - per-tier risk confirmation gate + redacted local audit log
+ * Local-first agent orchestrator running a guaranteed Plan -> Act -> Observe loop with:
+ * - atomic start guard preventing duplicate prompts from rapid taps
+ * - provider-agnostic streaming + tool calling + UTF-8 truncation tracking
+ * - automatic single non-tool recovery turn if a model returns empty after tool calls
+ * - full redacted per-turn & per-tool diagnostics logging
+ * - verified effective tier reporting + dynamic tool filtering
+ * - automatic multi-key / multi-provider fallback chain
  * - immediate kill-switch cancellation
  */
 class AgentEngine(
@@ -81,6 +92,12 @@ class AgentEngine(
     private val repository: DexAIRepository,
     private val displayManager: DisplayTargetManager,
     private val toolRegistry: ToolRegistry,
+    private val diagnostics: DiagnosticsLogger? = null,
+    private val isSandboxSession: Boolean = false,
+    private val tierStatusProvider: (Boolean) -> TierStatusSnapshot = { rootEnabled ->
+        PrivilegedTierDetector.snapshot(context, rootEnabled)
+    },
+    private val forceVisionProviderIdsProvider: () -> Set<String> = { emptySet() },
     private val clientFactory: (ProviderProfile, String?) -> LlmProviderClient = { profile, cred ->
         createLlmClient(profile, cred)
     }
@@ -91,6 +108,7 @@ class AgentEngine(
     private val _state = MutableStateFlow(AgentRuntimeState())
     val state: StateFlow<AgentRuntimeState> = _state.asStateFlow()
 
+    private val isStartingOrRunning = AtomicBoolean(false)
     private var activeJob: Job? = null
     private var confirmDeferred: CompletableDeferred<Boolean>? = null
 
@@ -105,6 +123,7 @@ class AgentEngine(
         confirmDeferred = null
         activeJob?.cancel()
         activeJob = null
+        isStartingOrRunning.set(false)
         val sid = _state.value.activeSessionId
         _state.value = _state.value.copy(
             isRunning = false,
@@ -114,7 +133,7 @@ class AgentEngine(
             pendingConfirmation = null,
             subTasks = emptyList()
         )
-        AgentForegroundService.stop(context)
+        if (!isSandboxSession) AgentForegroundService.stop(context)
         if (sid != null) {
             scope.launch {
                 val target = displayManager.currentTarget()
@@ -144,28 +163,40 @@ class AgentEngine(
         preferredProviderId: String?,
         modelOverride: String?,
         policyMatrix: TierPolicyMatrix,
-        rootEnabledByUser: Boolean
-    ) {
-        if (_state.value.isRunning) return
+        rootEnabledByUser: Boolean,
+        recordUserMessage: Boolean = true
+    ): Boolean {
+        // Synchronous atomic gate closes the race window before the coroutine starts.
+        if (!isStartingOrRunning.compareAndSet(false, true)) return false
+
+        _state.value = AgentRuntimeState(
+            isRunning = true,
+            phaseLabel = "PLANNING",
+            phaseDetail = "Preparing…",
+            elapsedSeconds = 0,
+            activeSessionId = sessionId,
+            stepIndex = 0
+        )
 
         activeJob = scope.launch {
             val display = displayManager.displays.value.firstOrNull { it.displayId == displayId }
                 ?: displayManager.currentTarget()
             val displayTag = display.observationTag()
+            var activeAssistantMsgId: String? = null
 
             try {
-                repository.addMessage(
-                    sessionId = sessionId,
-                    role = "USER",
-                    content = userPrompt,
-                    displayTag = displayTag
-                )
+                if (recordUserMessage) {
+                    repository.addMessage(
+                        sessionId = sessionId,
+                        role = "USER",
+                        content = userPrompt,
+                        displayTag = displayTag
+                    )
+                }
                 val allProviders = repository.getProvidersOnce().filter { it.enabled }
                 val orderedChain = buildFallbackChain(allProviders, preferredProviderId)
                 val usableChain = orderedChain.filter { repository.hasProviderCredential(it) }
 
-                // Check usable providers BEFORE starting ForegroundService so Android never throws
-                // ForegroundServiceDidNotStartInTimeException from immediate start+stop.
                 if (usableChain.isEmpty()) {
                     val notice = if (orderedChain.isEmpty()) {
                         "$displayTag\nNo LLM provider is configured yet.\n\n" +
@@ -185,29 +216,36 @@ class AgentEngine(
                     return@launch
                 }
 
-                repository.updateSessionStatus(sessionId, "RUNNING")
-                _state.value = AgentRuntimeState(
-                    isRunning = true,
-                    phaseLabel = "PLANNING",
-                    phaseDetail = "Connecting…",
-                    elapsedSeconds = 0,
-                    activeSessionId = sessionId,
-                    stepIndex = 0
-                )
-                AgentForegroundService.start(context, "Acting on ${display.shortLabel()}")
+                val tierStatus = tierStatusProvider(rootEnabledByUser)
+                val effectiveTier = if (isSandboxSession) ControlTier.TIER_1_ACCESSIBILITY
+                    else PrivilegedTierDetector.effectiveTier(tier, tierStatus)
+                val tools = toolRegistry.definitionsFor(effectiveTier, tierStatus, isSandboxSession)
 
-                // Planning header message
+                repository.updateSessionStatus(sessionId, "RUNNING")
+                _state.value = _state.value.copy(
+                    phaseDetail = "Connecting…",
+                    activeSessionId = sessionId
+                )
+                if (!isSandboxSession) {
+                    AgentForegroundService.start(context, "Acting on ${display.shortLabel()}")
+                }
+
+                val tierNote = if (effectiveTier != tier) "T${tier.level}→T${effectiveTier.level} (verified)" else "Tier ${effectiveTier.level}"
+                val toolNames = tools.joinToString(", ") { it.name }
                 repository.addMessage(
                     sessionId = sessionId,
                     role = "PLAN",
-                    content = "Plan loop started • Tier ${tier.level} • Target $displayTag • ${usableChain.size} provider(s) ready.",
+                    content = "Plan loop started • $tierNote • Target $displayTag • ${usableChain.size} provider(s) • ${tools.size} tool(s): $toolNames",
                     displayTag = displayTag,
                     statusTag = "PLAN"
                 )
 
                 val conversation = buildHistory(sessionId).toMutableList()
-                val systemPrompt = buildSystemPrompt(tier, displayTag)
-                val tools = toolRegistry.allToolDefinitions()
+                if (!recordUserMessage && userPrompt.isNotBlank()) {
+                    conversation.add(LlmMessage(LlmRole.USER, userPrompt))
+                }
+                val systemPrompt = buildSystemPrompt(tier, effectiveTier, tierStatus, displayTag)
+                var didExecuteAnyTool = false
 
                 for (step in 1..MAX_STEPS) {
                     _state.value = _state.value.copy(
@@ -218,6 +256,7 @@ class AgentEngine(
                     )
 
                     val assistantMsgId = UUID.randomUUID().toString()
+                    activeAssistantMsgId = assistantMsgId
                     repository.addMessage(
                         id = assistantMsgId,
                         sessionId = sessionId,
@@ -237,8 +276,9 @@ class AgentEngine(
                     }
 
                     var lastPersistMs = 0L
-                    val turnResult = try {
+                    var turnResult = try {
                         callWithFallback(
+                            sessionId = sessionId,
                             chain = usableChain,
                             preferredProviderId = preferredProviderId,
                             modelOverride = modelOverride,
@@ -264,12 +304,102 @@ class AgentEngine(
                         tickerJob.cancel()
                     }
 
+                    // Safe Force Vision fallback: if the provider rejects attached image input (HTTP 400/415/422),
+                    // strip images from history and retry once cleanly in text-only mode instead of crashing/failing.
+                    var visionFallbackNote = ""
+                    if (turnResult.error != null &&
+                        turnResult.httpStatus in listOf(400, 415, 422) &&
+                        conversation.any { it.images.isNotEmpty() } &&
+                        looksLikeUnsupportedImageError(turnResult.error)
+                    ) {
+                        val rejectedStatus = turnResult.httpStatus
+                        val rejectedModel = turnResult.activeModel.ifBlank { modelOverride ?: usableChain.first().defaultModel }
+                        for (idx in conversation.indices) {
+                            val m = conversation[idx]
+                            if (m.images.isNotEmpty()) {
+                                conversation[idx] = m.copy(
+                                    content = "${m.content}\n[Note: screenshot omitted after HTTP $rejectedStatus from '$rejectedModel'.]",
+                                    images = emptyList()
+                                )
+                            }
+                        }
+                        visionFallbackNote = "[Vision fallback: '$rejectedModel' rejected image input (HTTP $rejectedStatus); retried text-only.]\n\n"
+                        diagnostics?.log(
+                            DiagnosticEvent(
+                                kind = "LLM",
+                                sessionId = sessionId,
+                                model = rejectedModel,
+                                httpStatus = rejectedStatus,
+                                error = "Vision fallback triggered: retrying without images",
+                                isSandbox = isSandboxSession
+                            )
+                        )
+                        _state.value = _state.value.copy(phaseDetail = "Image rejected — retrying text-only…")
+                        turnResult = callWithFallback(
+                            sessionId = sessionId,
+                            chain = usableChain,
+                            preferredProviderId = preferredProviderId,
+                            modelOverride = modelOverride,
+                            request = LlmRequest(
+                                model = modelOverride ?: usableChain.first().defaultModel,
+                                systemPrompt = systemPrompt,
+                                messages = conversation,
+                                tools = tools
+                            ),
+                            onStatus = { detail -> _state.value = _state.value.copy(phaseDetail = detail) },
+                            onDelta = { text ->
+                                val now = System.currentTimeMillis()
+                                if (now - lastPersistMs >= 80L) {
+                                    lastPersistMs = now
+                                    repository.updateMessageContent(assistantMsgId, "$visionFallbackNote$text", statusTag = "STREAMING")
+                                }
+                            }
+                        )
+                    }
+
+                    // Anti-"silent turn failure" guard: if a model returns empty text & zero tool calls
+                    // after a tool observation, force one clean non-tool summary retry.
+                    if (turnResult.error == null &&
+                        turnResult.text.isBlank() &&
+                        turnResult.toolCalls.isEmpty() &&
+                        turnResult.reasoningPreview.isBlank() &&
+                        didExecuteAnyTool
+                    ) {
+                        _state.value = _state.value.copy(phaseDetail = "Recovering empty turn…")
+                        val recoveryMessages = conversation + LlmMessage(
+                            LlmRole.USER,
+                            "Summarize the tool outputs above clearly for the user in plain text. Do not call any tools."
+                        )
+                        turnResult = callWithFallback(
+                            sessionId = sessionId,
+                            chain = usableChain,
+                            preferredProviderId = preferredProviderId,
+                            modelOverride = modelOverride,
+                            request = LlmRequest(
+                                model = modelOverride ?: usableChain.first().defaultModel,
+                                systemPrompt = systemPrompt,
+                                messages = recoveryMessages,
+                                tools = emptyList()
+                            ),
+                            onStatus = { detail -> _state.value = _state.value.copy(phaseDetail = detail) },
+                            onDelta = { text ->
+                                val now = System.currentTimeMillis()
+                                if (now - lastPersistMs >= 80L) {
+                                    lastPersistMs = now
+                                    repository.updateMessageContent(assistantMsgId, text, statusTag = "STREAMING")
+                                }
+                            }
+                        )
+                    }
+
                     if (turnResult.error != null) {
+                        val meta = buildDiagSuffix(turnResult)
                         repository.updateMessageContent(
                             assistantMsgId,
-                            "Provider error: ${SecretRedactor.redact(turnResult.error)}",
+                            "Provider error: ${SecretRedactor.redact(turnResult.error)}$meta",
                             statusTag = "ERROR"
                         )
+                        activeAssistantMsgId = null
                         repository.updateSessionStatus(sessionId, "ERROR")
                         _state.value = _state.value.copy(
                             isRunning = false,
@@ -278,21 +408,10 @@ class AgentEngine(
                             elapsedSeconds = 0,
                             lastError = turnResult.error
                         )
-                        AgentForegroundService.stop(context)
+                        if (!isSandboxSession) AgentForegroundService.stop(context)
                         return@launch
                     }
 
-                    val finalText = when {
-                        turnResult.text.isNotBlank() -> turnResult.text
-                        turnResult.toolCalls.isNotEmpty() -> "Executing ${turnResult.toolCalls.size} tool call(s)..."
-                        turnResult.reasoningPreview.isNotBlank() -> "Thinking: ${turnResult.reasoningPreview}"
-                        else -> "(empty response)"
-                    }
-                    repository.updateMessageContent(
-                        assistantMsgId,
-                        finalText,
-                        statusTag = "DONE"
-                    )
                     if (turnResult.usage.inputTokens > 0 || turnResult.usage.outputTokens > 0) {
                         repository.addSessionUsage(
                             sessionId,
@@ -301,6 +420,40 @@ class AgentEngine(
                             turnResult.usage.estimatedCostUsd
                         )
                     }
+
+                    val isTruncated = isTruncatedStopReason(turnResult.finishReason)
+                    val trulyEmpty = turnResult.text.isBlank() &&
+                        turnResult.toolCalls.isEmpty() &&
+                        turnResult.reasoningPreview.isBlank()
+
+                    if (trulyEmpty) {
+                        val meta = buildDiagSuffix(turnResult)
+                        repository.updateMessageContent(
+                            assistantMsgId,
+                            "Model returned an empty response after turn $step$meta. Tap Retry to try again.",
+                            statusTag = "ERROR"
+                        )
+                        activeAssistantMsgId = null
+                        repository.updateSessionStatus(sessionId, "ERROR")
+                        _state.value = _state.value.copy(
+                            isRunning = false,
+                            phaseLabel = "ERROR",
+                            phaseDetail = "",
+                            elapsedSeconds = 0,
+                            lastError = "Empty response (finish_reason=${turnResult.finishReason})"
+                        )
+                        if (!isSandboxSession) AgentForegroundService.stop(context)
+                        return@launch
+                    }
+
+                    val finalText = visionFallbackNote + when {
+                        turnResult.text.isNotBlank() -> turnResult.text
+                        turnResult.toolCalls.isNotEmpty() -> "Executing ${turnResult.toolCalls.size} tool call(s)..."
+                        else -> "Thinking: ${turnResult.reasoningPreview}"
+                    }
+                    val statusTag = if (isTruncated && turnResult.toolCalls.isEmpty()) "TRUNCATED" else "DONE"
+                    repository.updateMessageContent(assistantMsgId, finalText, statusTag = statusTag)
+                    activeAssistantMsgId = null
 
                     conversation.add(
                         LlmMessage(
@@ -311,7 +464,7 @@ class AgentEngine(
                     )
 
                     if (turnResult.toolCalls.isEmpty()) {
-                        repository.updateSessionStatus(sessionId, "COMPLETED")
+                        repository.updateSessionStatus(sessionId, if (isTruncated) "TRUNCATED" else "COMPLETED")
                         _state.value = _state.value.copy(
                             isRunning = false,
                             phaseLabel = "IDLE",
@@ -319,13 +472,13 @@ class AgentEngine(
                             elapsedSeconds = 0,
                             subTasks = emptyList()
                         )
-                        AgentForegroundService.stop(context)
+                        if (!isSandboxSession) AgentForegroundService.stop(context)
                         return@launch
                     }
 
                     _state.value = _state.value.copy(phaseLabel = "ACTING")
+                    didExecuteAnyTool = true
 
-                    // Run read-only calls in parallel; risky/mutating calls sequentially with confirmation gate
                     val readOnlyCalls = turnResult.toolCalls.filter {
                         RiskClassifier.classify(it.name, it.argumentsJson) == RiskCategory.LOW_OBSERVE
                     }
@@ -365,11 +518,41 @@ class AgentEngine(
 
                     _state.value = _state.value.copy(subTasks = emptyList())
 
+                    val resolvedModel = turnResult.activeModel.ifBlank { modelOverride ?: usableChain.first().defaultModel }
+                    val forceVisionSet = forceVisionProviderIdsProvider()
+                    val isForcedVision = if (turnResult.activeProviderId.isNotBlank()) {
+                        turnResult.activeProviderId in forceVisionSet
+                    } else {
+                        preferredProviderId != null && preferredProviderId in forceVisionSet
+                    }
+                    val isVisionModel = isForcedVision || ModelFilter.isLikelyVisionModel(resolvedModel)
+
                     for ((tc, out) in results) {
+                        var finalOut = out
+                        val attachVision = tc.name == "screenshot" &&
+                            !out.contains("[AccessibilityService not enabled]") &&
+                            !out.contains("Screenshot error:")
+                        val shotDisplayId = if (attachVision) {
+                            runCatching {
+                                json.parseToJsonElement(tc.argumentsJson).jsonObject["displayId"]?.jsonPrimitive?.intOrNull
+                            }.getOrNull() ?: display.displayId
+                        } else display.displayId
+                        val imageAttachment = if (attachVision && isVisionModel) {
+                            toolRegistry.getLatestScreenshotAttachment(shotDisplayId)
+                        } else null
+
+                        if (attachVision && !isVisionModel) {
+                            finalOut += "\n[Vision note: active model '$resolvedModel' appears text-only; image attachment skipped. Enable Force Vision on this provider or switch to a Vision-capable model.]"
+                        } else if (attachVision && imageAttachment == null) {
+                            finalOut += "\n[Vision note: screenshot metadata captured, but JPEG cache image was unavailable or exceeded size bounds.]"
+                        } else if (attachVision && isForcedVision && !ModelFilter.isLikelyVisionModel(resolvedModel)) {
+                            finalOut += "\n[Vision note: Force Vision enabled — JPEG attached for '$resolvedModel'.]"
+                        }
+
                         repository.addMessage(
                             sessionId = sessionId,
                             role = "TOOL",
-                            content = out,
+                            content = finalOut,
                             displayTag = displayTag,
                             toolCallId = tc.id,
                             toolName = tc.name,
@@ -379,29 +562,76 @@ class AgentEngine(
                         conversation.add(
                             LlmMessage(
                                 role = LlmRole.TOOL,
-                                content = out,
+                                content = finalOut,
                                 toolCallId = tc.id,
                                 toolName = tc.name
                             )
                         )
+                        if (imageAttachment != null) {
+                            conversation.add(
+                                LlmMessage(
+                                    role = LlmRole.USER,
+                                    content = "Attached screenshot from tool observation ($displayTag, displayId=$shotDisplayId). Inspect the visible UI carefully.",
+                                    images = listOf(imageAttachment)
+                                )
+                            )
+                        }
                     }
                 }
 
-                repository.addMessage(sessionId, "SYSTEM", "Reached step limit ($MAX_STEPS).", displayTag = displayTag)
+                repository.addMessage(sessionId, "ASSISTANT", "Reached maximum tool loop steps ($MAX_STEPS). Tap Continue to keep going.", displayTag = displayTag, statusTag = "TRUNCATED")
                 repository.updateSessionStatus(sessionId, "COMPLETED")
                 _state.value = _state.value.copy(isRunning = false, phaseLabel = "IDLE", phaseDetail = "", elapsedSeconds = 0)
-                AgentForegroundService.stop(context)
+                if (!isSandboxSession) AgentForegroundService.stop(context)
             } catch (_: CancellationException) {
+                activeAssistantMsgId?.let { id ->
+                    runCatching { repository.updateMessageContent(id, "(stopped by user)", statusTag = "ERROR") }
+                }
                 repository.updateSessionStatus(sessionId, "STOPPED")
                 _state.value = _state.value.copy(isRunning = false, phaseLabel = "STOPPED", phaseDetail = "", elapsedSeconds = 0, pendingConfirmation = null, subTasks = emptyList())
-                AgentForegroundService.stop(context)
+                if (!isSandboxSession) AgentForegroundService.stop(context)
             } catch (t: Throwable) {
-                repository.addMessage(sessionId, "SYSTEM", "Agent error: ${SecretRedactor.redact(t.message.orEmpty())}", displayTag = displayTag)
+                val safeErr = SecretRedactor.redact(t.message.orEmpty().ifBlank { t::class.simpleName.orEmpty() })
+                diagnostics?.log(
+                    DiagnosticEvent(
+                        kind = "LLM",
+                        sessionId = sessionId,
+                        error = "AgentEngine crash: $safeErr",
+                        isSandbox = isSandboxSession
+                    )
+                )
+                activeAssistantMsgId?.let { id ->
+                    runCatching { repository.updateMessageContent(id, "Agent error: $safeErr", statusTag = "ERROR") }
+                } ?: repository.addMessage(sessionId, "ASSISTANT", "Agent error: $safeErr", displayTag = displayTag, statusTag = "ERROR")
                 repository.updateSessionStatus(sessionId, "ERROR")
-                _state.value = _state.value.copy(isRunning = false, phaseLabel = "ERROR", phaseDetail = "", elapsedSeconds = 0, lastError = t.message)
-                AgentForegroundService.stop(context)
+                _state.value = _state.value.copy(isRunning = false, phaseLabel = "ERROR", phaseDetail = "", elapsedSeconds = 0, lastError = safeErr)
+                if (!isSandboxSession) AgentForegroundService.stop(context)
+            } finally {
+                isStartingOrRunning.set(false)
             }
         }
+        return true
+    }
+
+    private fun isTruncatedStopReason(reason: String): Boolean {
+        val r = reason.lowercase()
+        return r == "length" || r == "max_tokens" || r == "interrupted"
+    }
+
+    private fun looksLikeUnsupportedImageError(err: String?): Boolean {
+        if (err.isNullOrBlank()) return false
+        val low = err.lowercase()
+        return listOf("image", "vision", "multimodal", "image_url", "inline_data", "inlinedata", "media_type", "content must be a string", "does not support", "unsupported")
+            .any { it in low }
+    }
+
+    private fun buildDiagSuffix(res: TurnResult): String {
+        val parts = mutableListOf<String>()
+        if (res.providerLabel.isNotBlank()) parts += res.providerLabel
+        if (res.httpStatus != null) parts += "http=${res.httpStatus}"
+        if (res.finishReason.isNotBlank()) parts += "finish=${res.finishReason}"
+        if (res.latencyMs > 0) parts += "${res.latencyMs}ms"
+        return if (parts.isEmpty()) "" else "\n[${parts.joinToString(" • ")}]"
     }
 
     private suspend fun executeGatedTool(
@@ -414,6 +644,7 @@ class AgentEngine(
         policyMatrix: TierPolicyMatrix,
         rootEnabledByUser: Boolean
     ): String {
+        val startMs = System.currentTimeMillis()
         val risk = RiskClassifier.classify(tc.name, tc.argumentsJson)
         val policy = policyMatrix.actionFor(tier, risk)
         val redactedArgs = SecretRedactor.redact(tc.argumentsJson)
@@ -421,6 +652,18 @@ class AgentEngine(
         if (policy == PolicyAction.DENY) {
             val msg = "$displayTag\n[BLOCKED by Tier ${tier.level} policy: ${risk.name}] Tool '${tc.name}' was denied."
             repository.logAudit(sessionId, tier, displayId, displayName, tc.name, redactedArgs, risk.name, policy.name, false, "DENIED", msg)
+            diagnostics?.log(
+                DiagnosticEvent(
+                    kind = "TOOL",
+                    sessionId = sessionId,
+                    toolName = tc.name,
+                    toolCallsJson = redactedArgs,
+                    latencyMs = System.currentTimeMillis() - startMs,
+                    error = "DENIED by policy",
+                    resultPreview = msg,
+                    isSandbox = isSandboxSession
+                )
+            )
             return msg
         }
 
@@ -446,6 +689,18 @@ class AgentEngine(
             if (!allowed) {
                 val msg = "$displayTag\n[User denied '${tc.name}' (${risk.name})]"
                 repository.logAudit(sessionId, tier, displayId, displayName, tc.name, redactedArgs, risk.name, policy.name, false, "DENIED", msg)
+                diagnostics?.log(
+                    DiagnosticEvent(
+                        kind = "TOOL",
+                        sessionId = sessionId,
+                        toolName = tc.name,
+                        toolCallsJson = redactedArgs,
+                        latencyMs = System.currentTimeMillis() - startMs,
+                        error = "User denied",
+                        resultPreview = msg,
+                        isSandbox = isSandboxSession
+                    )
+                )
                 return msg
             }
         }
@@ -453,7 +708,20 @@ class AgentEngine(
         val result = toolRegistry.execute(tc.name, tc.argumentsJson, tier, displayId, rootEnabledByUser)
         val output = result.getOrElse { "Tool error: ${it.message}" }
         val outcome = if (result.isSuccess) "OK" else "ERROR"
+        val elapsed = System.currentTimeMillis() - startMs
         repository.logAudit(sessionId, tier, displayId, displayName, tc.name, redactedArgs, risk.name, policy.name, approvedByUser, outcome, output)
+        diagnostics?.log(
+            DiagnosticEvent(
+                kind = "TOOL",
+                sessionId = sessionId,
+                toolName = tc.name,
+                toolCallsJson = redactedArgs,
+                latencyMs = elapsed,
+                error = if (result.isFailure) output.take(400) else "",
+                resultPreview = output.take(500),
+                isSandbox = isSandboxSession
+            )
+        )
         return output
     }
 
@@ -474,10 +742,17 @@ class AgentEngine(
         val reasoningPreview: String = "",
         val toolCalls: List<ToolCallRequest> = emptyList(),
         val usage: TokenUsage = TokenUsage(),
+        val finishReason: String = "",
+        val httpStatus: Int? = null,
+        val latencyMs: Long = 0L,
+        val providerLabel: String = "",
+        val activeProviderId: String = "",
+        val activeModel: String = "",
         val error: String? = null
     )
 
     private suspend fun callWithFallback(
+        sessionId: String,
         chain: List<ProviderProfile>,
         preferredProviderId: String?,
         modelOverride: String?,
@@ -485,7 +760,7 @@ class AgentEngine(
         onStatus: (String) -> Unit,
         onDelta: suspend (String) -> Unit
     ): TurnResult {
-        var lastErr = "No provider succeeded"
+        var lastResult = TurnResult(error = "No provider succeeded")
         for (provider in chain) {
             val keys: List<String?> = repository.getProviderKeys(provider).ifEmpty { listOf(null) }
             val model = if (provider.id == preferredProviderId && !modelOverride.isNullOrBlank()) {
@@ -497,6 +772,7 @@ class AgentEngine(
             for ((kIdx, cred) in keys.withIndex()) {
                 val keyLabel = if (keys.size > 1) " [key ${kIdx + 1}/${keys.size}]" else ""
                 val client = clientFactory(provider, cred)
+                val startMs = System.currentTimeMillis()
                 _state.value = _state.value.copy(activeProviderLabel = "${provider.name}$keyLabel • $model")
                 onStatus("Waiting for $model$keyLabel…")
 
@@ -506,10 +782,13 @@ class AgentEngine(
                 var usage = TokenUsage()
                 var errMsg: String? = null
                 var errCode: Int? = null
+                var httpStatus: Int? = null
+                var finishReason = ""
 
-                val finished = withTimeoutOrNull(125_000L) {
+                val finished = withTimeoutOrNull(185_000L) {
                     client.streamChat(request.copy(model = model)).collect { event ->
                         when (event) {
+                            is LlmStreamEvent.HttpResponse -> httpStatus = event.statusCode
                             is LlmStreamEvent.ReasoningDelta -> {
                                 accReasoning.append(event.text)
                                 onStatus("Thinking… (${TokenCostEstimator.approxTokens(accReasoning.toString())} tok)$keyLabel")
@@ -523,27 +802,69 @@ class AgentEngine(
                             is LlmStreamEvent.Error -> {
                                 errMsg = "${provider.name}$keyLabel: ${event.message}"
                                 errCode = event.httpCode
+                                if (event.httpCode != null) httpStatus = event.httpCode
                             }
-                            is LlmStreamEvent.Completed -> Unit
+                            is LlmStreamEvent.Completed -> finishReason = event.stopReason
                         }
                     }
                     true
                 }
+                val latencyMs = System.currentTimeMillis() - startMs
                 if (finished == null) {
-                    errMsg = "${provider.name}$keyLabel: Timed out after 125s waiting for $model."
+                    errMsg = "${provider.name}$keyLabel: Timed out after 185s waiting for $model."
+                    finishReason = "timeout"
                 }
+
+                val callsJson = if (calls.isNotEmpty()) runCatching { json.encodeToString(calls) }.getOrDefault("") else ""
+                diagnostics?.log(
+                    DiagnosticEvent(
+                        kind = "LLM",
+                        sessionId = sessionId,
+                        provider = "${provider.name}$keyLabel",
+                        model = model,
+                        finishReason = finishReason,
+                        inputTokens = usage.inputTokens,
+                        outputTokens = usage.outputTokens,
+                        latencyMs = latencyMs,
+                        httpStatus = httpStatus ?: errCode,
+                        toolCallsJson = callsJson,
+                        error = errMsg.orEmpty(),
+                        resultPreview = accText.toString().take(240),
+                        isSandbox = isSandboxSession
+                    )
+                )
+
                 if (errMsg == null) {
                     val finalUsage = if (usage.inputTokens == 0 && usage.outputTokens == 0 && (accText.isNotEmpty() || accReasoning.isNotEmpty())) {
                         val estIn = TokenCostEstimator.approxTokens(request.systemPrompt + request.messages.joinToString(" ") { it.content })
                         val estOut = TokenCostEstimator.approxTokens(accText.toString() + accReasoning.toString())
                         TokenUsage(estIn, estOut, TokenCostEstimator.estimate(model, estIn, estOut, provider.kind))
                     } else usage
-                    return TurnResult(accText.toString(), accReasoning.toString(), calls, finalUsage, null)
+                    return TurnResult(
+                        text = accText.toString(),
+                        reasoningPreview = accReasoning.toString(),
+                        toolCalls = calls,
+                        usage = finalUsage,
+                        finishReason = finishReason,
+                        httpStatus = httpStatus,
+                        latencyMs = latencyMs,
+                        providerLabel = "${provider.name} • $model",
+                        activeProviderId = provider.id,
+                        activeModel = model,
+                        error = null
+                    )
                 }
-                lastErr = errMsg!!
-                // Rotate to next API key automatically for auth/rate-limit/server/timeout errors.
-                // Do not retry the exact same retired model (410) or bad request (400/404) with other keys.
-                val shouldTryNextKey = kIdx < keys.lastIndex && errCode !in listOf(400, 404, 410)
+
+                lastResult = TurnResult(
+                    finishReason = finishReason,
+                    httpStatus = httpStatus ?: errCode,
+                    latencyMs = latencyMs,
+                    providerLabel = "${provider.name}$keyLabel • $model",
+                    activeProviderId = provider.id,
+                    activeModel = model,
+                    error = errMsg
+                )
+                val shouldTryNextKey = kIdx < keys.lastIndex && errCode !in listOf(400, 404, 410, 415, 422)
                 if (shouldTryNextKey) {
                     onStatus("${provider.name}: key ${kIdx + 1} failed — switching to key ${kIdx + 2}/${keys.size}…")
                     continue
@@ -552,11 +873,11 @@ class AgentEngine(
                 }
             }
         }
-        return TurnResult(error = lastErr)
+        return lastResult
     }
 
     private suspend fun buildHistory(sessionId: String): List<LlmMessage> {
-        val raw = repository.getMessages(sessionId).takeLast(24)
+        val raw = repository.getMessages(sessionId).takeLast(32)
         val out = mutableListOf<LlmMessage>()
         var i = 0
         while (i < raw.size) {
@@ -568,7 +889,6 @@ class AgentEngine(
                 }
                 "ASSISTANT" -> {
                     val badStatus = m.statusTag == "ERROR" || m.statusTag == "NO_PROVIDER" || m.statusTag == "STREAMING"
-                    // Collect any immediately following TOOL observations so ASSISTANT.toolCalls stays paired
                     val pairedTools = mutableListOf<Pair<ToolCallRequest, LlmMessage>>()
                     var j = i + 1
                     while (j < raw.size && raw[j].role == "TOOL") {
@@ -597,23 +917,35 @@ class AgentEngine(
                     }
                     i = j
                 }
-                "TOOL" -> {
-                    // Skip orphan TOOL messages (prevents HTTP 400 from OpenAI/Anthropic/Gemini)
-                    i++
-                }
+                "TOOL" -> i++
                 else -> i++
             }
         }
         return out
     }
 
-    private fun buildSystemPrompt(tier: ControlTier, displayTag: String): String =
-        """You are DexAI, a local-first autonomous Android & Samsung DeX agent operating under user control.
-Active control tier: Tier ${tier.level} (${tier.name}).
+    private fun buildSystemPrompt(
+        requestedTier: ControlTier,
+        effectiveTier: ControlTier,
+        tierStatus: TierStatusSnapshot,
+        displayTag: String
+    ): String {
+        val statusSummary = PrivilegedTierDetector.formatStatusSummary(requestedTier, tierStatus)
+        val workspaceListing = toolRegistry.workspaceSummary()
+        val sandboxNote = if (isSandboxSession) {
+            "\nMODE: ISOLATED SELF-TEST SANDBOX WINDOW. You cannot access system settings, main chat history, or main workspace files."
+        } else ""
+        return """You are DexAI, a local-first autonomous Android & Samsung DeX agent operating under user control.
+$statusSummary
 Active target display: $displayTag.
-Always state which displayId you are observing or acting on.
-Think step-by-step (Plan -> Act -> Observe). Prefer read-only observation (`list_displays`, `read_screen`, `file_list`, `file_read`) before mutating state.
+Current workspace contents: $workspaceListing$sandboxNote
+Always state which displayId you are observing or acting on when using display tools.
+If a user request is very short, ambiguous, or unclear (for example "?" or a greeting), ask a concise clarifying question directly instead of calling tools unnecessarily.
+When you call tools, always follow up with a clear, helpful final answer summarizing the results for the user.
+Use `read_diagnostics` to inspect recent LLM errors, finish_reason, tokens, latency, or crashes when debugging.
+For safe self-evolution: research docs with `web_search` / `fetch_url`, apply minimal edits with `patch_file`, verify with `syntax_check`, sync via `sync_to_build_server`, build side-by-side with `build_exec(build_as_dev=true)`, then fetch with `download_apk(scope="dev")`.
 Never bypass user confirmations or attempt unauthorized access."""
+    }
 
     companion object {
         private const val MAX_STEPS = 12

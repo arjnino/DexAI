@@ -14,15 +14,16 @@ workflows:
         - pattern: master
           include: true
     scripts:
-      - name: Accept Android SDK licenses
+      - name: Accept Android SDK licenses and ensure API 36
         script: |
           SDK_MANAGER="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDK_MANAGER" ]; then
             yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDK_MANAGER" "platforms;android-36" "build-tools;36.0.0" > /dev/null 2>&1 || true
           fi
       - name: Make gradlew executable
         script: chmod +x ./gradlew
-      - name: Inject NVIDIA NIM secrets into .env
+      - name: Inject NVIDIA NIM secrets into .env (if configured)
         script: |
           : > .env
           for var in nvidia1 nvidia2 nvidia3; do
@@ -31,7 +32,61 @@ workflows:
               printf '%s=%s\n' "$var" "$val" >> .env
             fi
           done
+      - name: Run unit and Robolectric tests
+        script: ./gradlew :core-security:test :core-protocol:test :app:testDebugUnitTest --no-daemon --console=plain
       - name: Build Debug APK
-        script: ./gradlew :app:assembleDebug --no-daemon
+        script: ./gradlew :app:assembleDebug --no-daemon --console=plain
     artifacts:
       - app/build/outputs/apk/debug/app-debug.apk
+      - "**/build/test-results/**/*.xml"
+
+  android-dev-apk:
+    name: DexAI Dev (Side-by-Side .dev APK)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      java: 21
+    scripts:
+      - name: Accept Android SDK licenses and ensure API 36
+        script: |
+          SDK_MANAGER="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDK_MANAGER" "platforms;android-36" "build-tools;36.0.0" > /dev/null 2>&1 || true
+          fi
+      - name: Prepare isolated .dexai_dev_build copy (.dev + DexAI Dev)
+        script: |
+          python3 - <<'PY'
+          import os, re, shutil
+          src = os.getcwd()
+          dst = os.path.join(src, ".dexai_dev_build")
+          if os.path.exists(dst):
+              shutil.rmtree(dst)
+          shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git", ".gradle", "build", ".kotlin", ".dexai_dev_build"), symlinks=True)
+          gp = os.path.join(dst, "app", "build.gradle.kts")
+          t = open(gp, encoding="utf-8").read()
+          t = re.sub(r'applicationId\s*=\s*"([^"]+)"', lambda m: f'applicationId = "{m.group(1) if m.group(1).endswith(".dev") else m.group(1) + ".dev"}"', t, count=1)
+          open(gp, "w", encoding="utf-8").write(t)
+          for sp_rel in ("app/src/main/res/values/strings.xml", "app/src/main/res/values-ka/strings.xml"):
+              sp = os.path.join(dst, sp_rel)
+              if os.path.exists(sp):
+                  s = open(sp, encoding="utf-8").read()
+                  s = re.sub(r'(<string\s+name="app_name">)(.*?)(</string>)', r'\1DexAI Dev\3', s, count=1)
+                  open(sp, "w", encoding="utf-8").write(s)
+          print("Staged .dexai_dev_build successfully")
+          PY
+      - name: Inject NVIDIA NIM secrets into .dexai_dev_build/.env (if configured)
+        script: |
+          : > .dexai_dev_build/.env
+          for var in nvidia1 nvidia2 nvidia3; do
+            eval "val=\${$var:-}"
+            if [ -n "$val" ]; then
+              printf '%s=%s\n' "$var" "$val" >> .dexai_dev_build/.env
+            fi
+          done
+      - name: Build side-by-side DexAI Dev APK
+        script: |
+          chmod +x .dexai_dev_build/gradlew
+          ./gradlew -p .dexai_dev_build :app:assembleDebug --no-daemon --console=plain
+    artifacts:
+      - .dexai_dev_build/app/build/outputs/apk/debug/app-debug.apk

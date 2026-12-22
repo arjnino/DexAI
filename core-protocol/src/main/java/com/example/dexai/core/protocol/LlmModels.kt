@@ -68,12 +68,24 @@ data class ToolCallRequest(
 )
 
 @Serializable
+data class LlmImageAttachment(
+    val mimeType: String = "image/jpeg",
+    val base64Data: String,
+    val label: String = ""
+) {
+    companion object {
+        const val MAX_BASE64_CHARS = 2_000_000 // ~1.5 MB raw JPEG ceiling
+    }
+}
+
+@Serializable
 data class LlmMessage(
     val role: LlmRole,
     val content: String,
     val toolCallId: String? = null,
     val toolName: String? = null,
-    val toolCalls: List<ToolCallRequest> = emptyList()
+    val toolCalls: List<ToolCallRequest> = emptyList(),
+    val images: List<LlmImageAttachment> = emptyList()
 )
 
 @Serializable
@@ -101,11 +113,12 @@ data class LlmRequest(
     val systemPrompt: String,
     val messages: List<LlmMessage>,
     val tools: List<ToolDefinition> = emptyList(),
-    val maxTokens: Int = 2048,
+    val maxTokens: Int = 8192,
     val temperature: Double = 0.2
 )
 
 sealed interface LlmStreamEvent {
+    data class HttpResponse(val statusCode: Int) : LlmStreamEvent
     data class TextDelta(val text: String) : LlmStreamEvent
     data class ReasoningDelta(val text: String) : LlmStreamEvent
     data class ToolCallReady(val toolCall: ToolCallRequest) : LlmStreamEvent
@@ -178,4 +191,16 @@ object ModelFilter {
 
     fun filterChatModels(models: List<String>, chatOnly: Boolean): List<String> =
         if (chatOnly) models.filter(::isLikelyChatModel) else models
+
+    private val visionKeywords = listOf(
+        "vision", "-vl", "_vl", "gpt-4o", "gpt-4.1", "gpt-5", "claude-3", "claude-4",
+        "sonnet", "opus", "haiku", "gemini", "omni", "multimodal", "pixtral",
+        "llava", "gemma-3", "gemma3", "llama-3.2-11b", "llama-3.2-90b", "llama-4",
+        "phi-4-multimodal", "qwen2.5-vl", "qwen3-vl", "qwen4"
+    )
+
+    fun isLikelyVisionModel(modelId: String): Boolean {
+        val m = modelId.lowercase()
+        return visionKeywords.any { it in m }
+    }
 }

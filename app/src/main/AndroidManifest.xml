@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".DexAIApplication"
@@ -49,6 +50,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Isolated DeX self-test sandbox window (separate task, auto-cleaned on close) -->
+        <activity
+            android:name=".SandboxActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false"
+            android:launchMode="standard"
+            android:resizeableActivity="true"
+            android:taskAffinity="${applicationId}.sandbox"
+            android:theme="@style/Theme.DexAI"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Tier 1: Multi-display Accessibility control + volume-key kill switch -->
         <service
             android:name=".dexai.control.DexAIAccessibilityService"
@@ -91,6 +103,17 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <!-- Scoped FileProvider for user-confirmed APK install/rollback & screenshots -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 

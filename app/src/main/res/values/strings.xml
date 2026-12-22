@@ -11,6 +11,7 @@
     <string name="nav_terminal">Terminal</string>
     <string name="nav_providers">Providers</string>
     <string name="nav_security">Control</string>
+    <string name="nav_evolution">Evolve</string>
 
     <!-- Persistent Control Bar -->
     <string name="tier_1_short">T1 A11y</string>
@@ -44,6 +45,10 @@
     <string name="agent_copy_msg">Copy</string>
     <string name="agent_rerun_msg">Re-run</string>
     <string name="agent_delete_session">Delete</string>
+    <string name="agent_retry_btn">Retry</string>
+    <string name="agent_continue_btn">Continue</string>
+    <string name="agent_truncated_badge">Response cut short</string>
+    <string name="agent_open_sandbox">Sandbox</string>
 
     <!-- Terminal Screen -->
     <string name="terminal_new_tab">New tab</string>
@@ -68,6 +73,9 @@
     <string name="providers_key_missing">No key stored</string>
     <string name="providers_keys_stored_count">%1$d key(s) in Keystore</string>
     <string name="providers_no_keys_action">No key — tap Edit to add</string>
+    <string name="providers_force_vision_chip">Force Vision</string>
+    <string name="wizard_force_vision_label">Force Vision (Screenshots)</string>
+    <string name="wizard_force_vision_desc">Always attach JPEG screenshots even if the model name isn\'t auto-detected as Vision.</string>
     <string name="wizard_title">Add Provider</string>
     <string name="wizard_edit_title">Edit Provider</string>
     <string name="wizard_tab_api">API / Local</string>
@@ -109,6 +117,13 @@
     <string name="mcp_add">Add MCP</string>
     <string name="mcp_sync">Sync Tools</string>
     <string name="mcp_empty">No MCP servers configured. Connect external JSON-RPC 2.0 MCP tools over HTTP.</string>
+    <string name="mcp_server_name">Server Name</string>
+    <string name="mcp_endpoint_url">MCP HTTP Endpoint</string>
+    <string name="mcp_bearer_token">Bearer Token (optional, Keystore)</string>
+    <string name="device_code_title">Device Code Sign-In</string>
+    <string name="device_code_visit">Visit:</string>
+    <string name="device_code_enter">Enter code:</string>
+    <string name="device_code_waiting">Waiting for authorization…</string>
 
     <!-- Control, Displays, Security & Permissions Screen -->
     <string name="security_displays_title">Displays &amp; DeX</string>
@@ -124,10 +139,49 @@
     <string name="security_audit_title">Local Audit Log</string>
     <string name="security_audit_clear">Clear Log</string>
     <string name="security_audit_empty">No actions recorded yet.</string>
+    <string name="security_diagnostics_title">Diagnostics (LLM / Tool / Crash)</string>
+    <string name="security_open_sandbox">Self-Test Sandbox Window</string>
     <string name="perm_open_settings">Settings</string>
     <string name="perm_request">Grant</string>
     <string name="perm_granted">Active</string>
     <string name="perm_needed">Not Enabled</string>
     <string name="lang_label">Language</string>
     <string name="cleartext_warning">Warning: non-loopback HTTP sends traffic unencrypted.</string>
+
+    <!-- Self-Development Toolchain -->
+    <string name="selfdev_section_title">Self-Dev Toolchain</string>
+    <string name="selfdev_bridge_title">Termux / PC Build Bridge</string>
+    <string name="selfdev_connected">CONNECTED</string>
+    <string name="selfdev_offline">OFFLINE</string>
+    <string name="selfdev_bridge_url">Build Server URL</string>
+    <string name="selfdev_bridge_token">Bearer Token (optional, Keystore)</string>
+    <string name="selfdev_bridge_token_saved">Token saved in Keystore (blank = keep)</string>
+    <string name="selfdev_save">Save</string>
+    <string name="selfdev_check_health">Health Check</string>
+    <string name="selfdev_clear_token">Clear Token</string>
+    <string name="selfdev_write_script">Write Server Script</string>
+    <string name="selfdev_run_tests">Run Tests</string>
+    <string name="selfdev_build_apk">Build APK</string>
+    <string name="selfdev_cancel_build">Stop</string>
+    <string name="selfdev_apk_title">APK Backup &amp; Rollback</string>
+    <string name="selfdev_backup_none">No backup saved yet — create one before updating.</string>
+    <string name="selfdev_backup_btn">Backup Current APK</string>
+    <string name="selfdev_rollback_btn">Rollback Backup</string>
+    <string name="selfdev_install_perm_ok">Install unknown apps: Allowed</string>
+    <string name="selfdev_install_perm_needed">Install unknown apps: Needs permission</string>
+
+    <!-- Self-Evolution Screen -->
+    <string name="evo_audit_title">Self-Audit</string>
+    <string name="evo_run_audit">Run Audit</string>
+    <string name="evo_audit_subtitle">Scans real diagnostic logs (crashes, errors, truncations, slow turns), backup state, and Build Bridge connectivity to propose concrete patches.</string>
+    <string name="evo_research_title">Web Research (Allowlisted)</string>
+    <string name="evo_research_subtitle">HTTPS-only search limited to approved developer docs (Android, Kotlin, GitHub, NVIDIA, OpenAI, Anthropic, Google AI) with anti-SSRF filtering.</string>
+    <string name="evo_research_hint">Search docs, Kotlin, Compose, DeX…</string>
+    <string name="evo_add_proposal">Add to Queue</string>
+    <string name="evo_queue_title">Evolution Queue</string>
+    <string name="evo_install_dev">Install .dev</string>
+    <string name="evo_queue_empty">No evolution proposals yet. Run Self-Audit or add findings from Web Research.</string>
+    <string name="evo_approve_btn">Approve → Agent</string>
+    <string name="evo_build_dev_btn">Build .dev</string>
+    <string name="evo_reject_btn">Reject</string>
 </resources>

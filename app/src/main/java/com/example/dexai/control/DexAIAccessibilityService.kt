@@ -208,10 +208,19 @@ class DexAIAccessibilityService : AccessibilityService() {
                             return
                         }
                         val sw = bmp.copy(Bitmap.Config.ARGB_8888, false)
+                        if (sw == null) {
+                            bmp.recycle()
+                            deferred.complete(Result.failure(IllegalStateException("Software bitmap copy returned null")))
+                            return
+                        }
                         val out = ByteArrayOutputStream()
-                        sw.compress(Bitmap.CompressFormat.JPEG, 60, out)
-                        val b64Len = Base64.getEncoder().encodeToString(out.toByteArray()).length
-                        val info = "Screenshot captured on displayId=$displayId (${sw.width}x${sw.height}, ${out.size()} bytes JPEG, base64 len=$b64Len)"
+                        sw.compress(Bitmap.CompressFormat.JPEG, 70, out)
+                        val bytes = out.toByteArray()
+                        val shotDir = java.io.File(cacheDir, "screenshots").apply { mkdirs() }
+                        val shotFile = java.io.File(shotDir, "display_${displayId}_latest.jpg")
+                        shotFile.writeBytes(bytes)
+                        val b64Len = Base64.getEncoder().encodeToString(bytes).length
+                        val info = "Screenshot captured on displayId=$displayId (${sw.width}x${sw.height}, ${bytes.size} bytes JPEG, base64 len=$b64Len, path=${shotFile.absolutePath})"
                         sw.recycle()
                         bmp.recycle()
                         deferred.complete(Result.success(info))

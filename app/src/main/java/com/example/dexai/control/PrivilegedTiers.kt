@@ -2,6 +2,7 @@ package com.example.dexai.control
 
 import android.content.Context
 import android.content.pm.PackageManager
+import com.example.dexai.core.security.ControlTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -64,6 +65,45 @@ object PrivilegedTierDetector {
             rootEnabledByUser = rootEnabledByUser,
             detectedSuPath = null
         )
+    }
+
+    /**
+     * Resolves the verified effective control tier based on actual runtime checks
+     * (Shizuku binder readiness, Root opt-in AND detected su binary).
+     */
+    fun effectiveTier(requested: ControlTier, status: TierStatusSnapshot): ControlTier = when (requested) {
+        ControlTier.TIER_3_ROOT ->
+            if (status.rootEnabledByUser && status.rootBinaryDetected) ControlTier.TIER_3_ROOT
+            else ControlTier.TIER_1_ACCESSIBILITY
+        ControlTier.TIER_2_SHIZUKU_SHELL ->
+            if (status.shizukuBinderReady) ControlTier.TIER_2_SHIZUKU_SHELL
+            else ControlTier.TIER_1_ACCESSIBILITY
+        ControlTier.TIER_1_ACCESSIBILITY -> ControlTier.TIER_1_ACCESSIBILITY
+    }
+
+    fun formatStatusSummary(requested: ControlTier, status: TierStatusSnapshot): String {
+        val effective = effectiveTier(requested, status)
+        val rootNote = when {
+            status.rootEnabledByUser && status.rootBinaryDetected -> "READY (${status.detectedSuPath})"
+            status.rootEnabledByUser -> "UNAVAILABLE (enabled by user, but no su binary detected)"
+            status.rootBinaryDetected -> "DISABLED (OFF in Settings; su at ${status.detectedSuPath})"
+            else -> "UNAVAILABLE (OFF in Settings & no su binary)"
+        }
+        val shizukuNote = when {
+            status.shizukuBinderReady -> "READY (UID 2000)"
+            status.shizukuInstalled -> "NOT BOUND (installed, STUB handshake)"
+            else -> "NOT INSTALLED"
+        }
+        return buildString {
+            appendLine("Verified effective tier: Tier ${effective.level} (${effective.name})")
+            if (effective != requested) {
+                appendLine("Requested tier: Tier ${requested.level} (${requested.name}) — NOT active, fell back to Tier ${effective.level}.")
+            }
+            appendLine("AccessibilityService: ${if (status.accessibilityBound) "BOUND" else "NOT ENABLED"}")
+            appendLine("NotificationListener: ${if (status.notificationsBound) "BOUND" else "NOT ENABLED"}")
+            appendLine("Shizuku (Tier 2): $shizukuNote")
+            append("Root (Tier 3): $rootNote")
+        }
     }
 }
 

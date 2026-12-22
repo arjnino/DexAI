@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Terminal
@@ -46,15 +47,18 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.dexai.ui.components.PersistentControlBar
 import com.example.dexai.ui.screens.AgentScreen
+import com.example.dexai.ui.screens.EvolutionScreen
 import com.example.dexai.ui.screens.ProvidersScreen
 import com.example.dexai.ui.screens.SecurityScreen
 import com.example.dexai.ui.screens.TerminalScreen
@@ -86,6 +90,15 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
     val deviceCodeState by viewModel.deviceCodeState.collectAsStateWithLifecycle()
     val tierStatus by viewModel.tierStatus.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
+    val diagnosticEvents by viewModel.diagnosticEvents.collectAsStateWithLifecycle()
+    val buildBridgeState by viewModel.buildBridgeState.collectAsStateWithLifecycle()
+    val evolutionProposals by viewModel.evolutionProposals.collectAsStateWithLifecycle()
+    val auditSummary by viewModel.auditSummary.collectAsStateWithLifecycle()
+    val researchResults by viewModel.researchResults.collectAsStateWithLifecycle()
+    val isResearching by viewModel.isResearching.collectAsStateWithLifecycle()
+    val hasBuildBridgeToken by viewModel.hasBuildBridgeToken.collectAsStateWithLifecycle()
+    val backupMeta by viewModel.backupMeta.collectAsStateWithLifecycle()
+    val canInstallPackages by viewModel.canInstallPackages.collectAsStateWithLifecycle()
     val statusToast by viewModel.statusToast.collectAsStateWithLifecycle()
     val credentialsVersion by viewModel.credentialsVersion.collectAsStateWithLifecycle()
     val hasUsableProvider = remember(providers, credentialsVersion) {
@@ -103,10 +116,11 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
     // Reactive Georgian / English Resources WITHOUT overriding LocalContext,
     // preserving the real ComponentActivity for ActivityResultContracts & intents.
     val baseContext = LocalContext.current
-    val localizedResources = remember(baseContext, prefs.languageTag) {
+    val baseConfig = LocalConfiguration.current
+    val localizedResources = remember(baseContext, baseConfig, prefs.languageTag) {
         runCatching {
             val locale = Locale.forLanguageTag(prefs.languageTag)
-            val config = Configuration(baseContext.resources.configuration)
+            val config = Configuration(baseConfig)
             config.setLocale(locale)
             baseContext.createConfigurationContext(config).resources
         }.getOrElse { baseContext.resources }
@@ -125,6 +139,7 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
             Triple(DexTab.AGENT, R.string.nav_agent, Icons.Rounded.AutoAwesome),
             Triple(DexTab.TERMINAL, R.string.nav_terminal, Icons.Rounded.Terminal),
             Triple(DexTab.PROVIDERS, R.string.nav_providers, Icons.Rounded.CloudQueue),
+            Triple(DexTab.EVOLUTION, R.string.nav_evolution, Icons.Rounded.AutoFixHigh),
             Triple(DexTab.SECURITY, R.string.nav_security, Icons.Rounded.Security)
         )
 
@@ -143,7 +158,8 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                         ev.isCtrlPressed && ev.key == Key.One -> { viewModel.selectTab(DexTab.AGENT); true }
                         ev.isCtrlPressed && ev.key == Key.Two -> { viewModel.selectTab(DexTab.TERMINAL); true }
                         ev.isCtrlPressed && ev.key == Key.Three -> { viewModel.selectTab(DexTab.PROVIDERS); true }
-                        ev.isCtrlPressed && ev.key == Key.Four -> { viewModel.selectTab(DexTab.SECURITY); true }
+                        ev.isCtrlPressed && ev.key == Key.Four -> { viewModel.selectTab(DexTab.EVOLUTION); true }
+                        ev.isCtrlPressed && ev.key == Key.Five -> { viewModel.selectTab(DexTab.SECURITY); true }
                         ev.isCtrlPressed && ev.key == Key.T -> {
                             viewModel.terminalManager.createTab()
                             viewModel.selectTab(DexTab.TERMINAL)
@@ -174,6 +190,9 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                         onDeleteSession = viewModel::deleteSession,
                         onSelectProviderModel = viewModel::selectProviderAndModel,
                         onSendPrompt = viewModel::sendAgentPrompt,
+                        onRetryLastPrompt = viewModel::retryLastPrompt,
+                        onContinueResponse = viewModel::continueResponse,
+                        onOpenSandbox = { viewModel.openSandboxWindow() },
                         onResolveConfirmation = viewModel::resolveConfirmation,
                         onOpenProviders = { viewModel.selectTab(DexTab.PROVIDERS) },
                         modifier = mod
@@ -199,6 +218,8 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                         keyCountFor = viewModel::keyCountFor,
                         defaultModelFor = viewModel::defaultModelFor,
                         onSaveApiProvider = viewModel::saveApiProvider,
+                        forceVisionProviderIds = prefs.forceVisionProviderIds,
+                        onToggleForceVision = viewModel::setProviderForceVision,
                         onTestAndFetchDraft = viewModel::testAndFetchModelsDraft,
                         onStartOAuthPkce = viewModel::startOAuthPkce,
                         onStartDeviceCode = viewModel::startDeviceCodeFlow,
@@ -211,12 +232,28 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                         onDeleteMcpServer = viewModel::deleteMcpServer,
                         modifier = mod
                     )
+                    DexTab.EVOLUTION -> EvolutionScreen(
+                        auditSummary = auditSummary,
+                        proposals = evolutionProposals,
+                        bridgeState = buildBridgeState,
+                        researchResults = researchResults,
+                        isResearching = isResearching,
+                        onRunAutoAudit = viewModel::runAutoAudit,
+                        onSearchWeb = viewModel::searchEvolutionWeb,
+                        onAddProposalFromResult = viewModel::addProposalFromResult,
+                        onApproveAndBuildDev = viewModel::approveAndBuildDev,
+                        onBuildDevOnly = viewModel::buildDevOnly,
+                        onInstallDevApk = viewModel::installDevApk,
+                        onRejectProposal = viewModel::rejectProposal,
+                        modifier = mod
+                    )
                     DexTab.SECURITY -> SecurityScreen(
                         prefs = prefs,
                         displays = displays,
                         selectedDisplayId = selectedDisplayId,
                         tierStatus = tierStatus,
                         auditLogs = auditLogs,
+                        diagnosticEvents = diagnosticEvents,
                         onRefreshDisplays = viewModel::refreshDisplays,
                         onSelectDisplay = viewModel::selectDisplay,
                         onToggleTheme = viewModel::toggleTheme,
@@ -225,6 +262,21 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                         onSetVolumeKill = viewModel::setVolumeKillSwitch,
                         onUpdatePolicy = viewModel::updatePolicy,
                         onClearAudit = viewModel::clearAuditLogs,
+                        onClearDiagnostics = viewModel::clearDiagnostics,
+                        onOpenSandbox = { viewModel.openSandboxWindow() },
+                        buildBridgeState = buildBridgeState,
+                        hasBuildBridgeToken = hasBuildBridgeToken,
+                        backupMeta = backupMeta,
+                        canInstallPackages = canInstallPackages,
+                        onSaveBuildBridgeConfig = viewModel::saveBuildBridgeConfig,
+                        onClearBuildBridgeToken = viewModel::clearBuildBridgeToken,
+                        onCheckBuildBridgeHealth = viewModel::checkBuildBridgeHealth,
+                        onRunBuildCommand = viewModel::runBuildCommand,
+                        onCancelBuildCommand = viewModel::cancelBuildCommand,
+                        onWriteBuildServerScript = viewModel::writeBuildServerScript,
+                        onBackupApk = viewModel::backupCurrentApk,
+                        onRollbackApk = viewModel::rollbackApk,
+                        onOpenInstallPermissionSettings = viewModel::openInstallPermissionSettings,
                         onNotify = viewModel::showToast,
                         modifier = mod
                     )
@@ -243,7 +295,7 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                                     selected = selectedTab == tab,
                                     onClick = { viewModel.selectTab(tab) },
                                     icon = { Icon(icon, contentDescription = tr(labelRes)) },
-                                    label = { Text(tr(labelRes), maxLines = 1) },
+                                    label = { Text(tr(labelRes), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                                     modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
                                 )
                             }
@@ -274,7 +326,7 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                                     selected = selectedTab == tab,
                                     onClick = { viewModel.selectTab(tab) },
                                     icon = { Icon(icon, contentDescription = tr(labelRes)) },
-                                    label = { Text(tr(labelRes), maxLines = 1) },
+                                    label = { Text(tr(labelRes), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                                     modifier = Modifier.testTag("rail_${tab.name.lowercase()}")
                                 )
                             }
