@@ -36,11 +36,13 @@ import com.example.dexai.selfdev.CodeRepoTools
 import com.example.dexai.terminal.TerminalSessionManager
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -337,11 +339,13 @@ class DexAIEndToEndRobolectricTest {
         repo.saveProvider(p, apiKeys = listOf("ok"))
         val session = repo.createSession("StopTest", ControlTier.TIER_1_ACCESSIBILITY, 0)
 
+        val streamStarted = CompletableDeferred<Unit>()
         val engine = AgentEngine(context, repo, displayManager, toolRegistry) { profile, _ ->
             object : LlmProviderClient {
                 override val profile: ProviderProfile = profile
                 override fun streamChat(request: LlmRequest): Flow<LlmStreamEvent> = flow {
                     emit(LlmStreamEvent.TextDelta("Starting..."))
+                    streamStarted.complete(Unit)
                     delay(10_000L)
                     emit(LlmStreamEvent.Completed("stop"))
                 }
@@ -351,11 +355,14 @@ class DexAIEndToEndRobolectricTest {
         }
 
         engine.runTask(session.id, "slow task", ControlTier.TIER_1_ACCESSIBILITY, 0, p.id, null, TierPolicyMatrix(), false)
-        delay(120L)
+        withTimeout(5_000L) { streamStarted.await() }
         assertTrue(engine.state.value.isRunning)
 
         engine.emergencyStop()
-        delay(100L)
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadline && repo.getSession(session.id)?.status != "STOPPED") {
+            delay(25L)
+        }
         assertFalse(engine.state.value.isRunning)
         assertEquals("STOPPED", engine.state.value.phaseLabel)
         assertNull(engine.state.value.pendingConfirmation)
@@ -549,8 +556,10 @@ class DexAIEndToEndRobolectricTest {
         engine.runTask(session.id, "?", ControlTier.TIER_3_ROOT, 0, p.id, null, TierPolicyMatrix(), false)
         waitUntilIdle(engine)
 
-        assertTrue(capturedPrompt.contains("Verified effective tier: Tier 1"))
-        assertTrue(capturedPrompt.contains("NOT active"))
+        assertTrue(capturedPrompt.contains("Unified Full Access"))
+        assertTrue(capturedPrompt.contains("TIER_1_ACCESSIBILITY"))
+        assertFalse(capturedPrompt.contains("active backend: TIER_3_ROOT"))
+        assertTrue(capturedPrompt.contains("Not rooted"))
         assertTrue(shellDesc.contains("Root/Shizuku unavailable"))
 
         // ToolRegistry shell falls back cleanly to real sandbox instead of exit=126 stub

@@ -69,14 +69,9 @@ class DexAIAccessibilityService : AccessibilityService() {
         screenshotExecutor.shutdownNow()
     }
 
-    fun readScreenTree(displayId: Int, maxNodes: Int = 120): String {
+    fun readScreenTree(displayId: Int, maxNodes: Int = 180): String {
         val sb = StringBuilder()
-        val windows = windowsOnAllDisplays?.get(displayId)
-        val roots = if (windows != null && windows.size > 0) {
-            (0 until windows.size).mapNotNull { windows.get(it).root }
-        } else {
-            listOfNotNull(rootInActiveWindow)
-        }
+        val roots = rootsForDisplay(displayId)
         if (roots.isEmpty()) {
             return "No accessible window content on displayId=$displayId."
         }
@@ -92,6 +87,15 @@ class DexAIAccessibilityService : AccessibilityService() {
             }
         }
         return sb.toString().ifBlank { "Screen tree empty on displayId=$displayId." }
+    }
+
+    private fun rootsForDisplay(displayId: Int): List<AccessibilityNodeInfo> {
+        val windows = windowsOnAllDisplays?.get(displayId)
+        return if (windows != null && windows.size > 0) {
+            (0 until windows.size).mapNotNull { windows.get(it).root }
+        } else {
+            listOfNotNull(rootInActiveWindow)
+        }
     }
 
     private fun dumpNode(node: AccessibilityNodeInfo?, depth: Int, sb: StringBuilder, takeSlot: () -> Boolean) {
@@ -119,12 +123,106 @@ class DexAIAccessibilityService : AccessibilityService() {
             if (!desc.isNullOrBlank()) sb.append(" desc=\"").append(desc).append("\"")
             sb.append(" [").append(rect.left).append(",").append(rect.top)
                 .append(",").append(rect.right).append(",").append(rect.bottom).append("]")
+            if (node.isClickable || node.isEditable) {
+                sb.append(" @(").append(rect.centerX()).append(",").append(rect.centerY()).append(")")
+            }
             if (flags.isNotEmpty()) sb.append(" {").append(flags).append("}")
             sb.append("\n")
         }
         for (i in 0 until node.childCount) {
             dumpNode(node.getChild(i), depth + 1, sb, takeSlot)
         }
+    }
+
+    suspend fun clickNode(displayId: Int, query: String): Result<String> {
+        val needle = query.trim()
+        if (needle.isEmpty()) return Result.failure(IllegalArgumentException("Missing query"))
+        val roots = rootsForDisplay(displayId)
+        if (roots.isEmpty()) return Result.success("No accessible window content on displayId=$displayId.")
+
+        val candidates = mutableListOf<AccessibilityNodeInfo>()
+        roots.forEach { collectNodes(it, candidates) }
+        val match = candidates.firstOrNull { exactMatch(it, needle) }
+            ?: candidates.firstOrNull { partialMatch(it, needle) }
+            ?: return Result.success("No UI element matching '$needle' found on displayId=$displayId.")
+
+        var clickable: AccessibilityNodeInfo? = match
+        while (clickable != null && !clickable.isClickable) {
+            clickable = clickable.parent
+        }
+        val target = clickable ?: match
+        val rect = Rect().also { target.getBoundsInScreen(it) }
+        val label = target.text?.toString()?.ifBlank { null }
+            ?: target.contentDescription?.toString()?.ifBlank { null }
+            ?: match.text?.toString()?.ifBlank { null }
+            ?: needle
+        if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return Result.success("Clicked '$label' via ACTION_CLICK at (${rect.centerX()},${rect.centerY()}) on displayId=$displayId")
+        }
+        if (rect.width() > 0 && rect.height() > 0) {
+            val tapped = tap(displayId, rect.centerX().toFloat(), rect.centerY().toFloat())
+            if (tapped) {
+                return Result.success("Clicked '$label' via gesture tap at (${rect.centerX()},${rect.centerY()}) on displayId=$displayId")
+            }
+        }
+        return Result.success("Matched '$label' at $rect, but click action was rejected by target window.")
+    }
+
+    suspend fun scrollScreen(displayId: Int, direction: String): String {
+        val dir = direction.trim().lowercase()
+        val roots = rootsForDisplay(displayId)
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        roots.forEach { collectNodes(it, nodes) }
+        val scrollable = nodes.firstOrNull { it.isScrollable }
+        if (scrollable != null) {
+            val action = when (dir) {
+                "up", "backward", "prev" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                "down", "forward", "next", "" -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                else -> 0
+            }
+            if (action != 0 && scrollable.performAction(action)) {
+                return "Scrolled $dir via ACTION_SCROLL on displayId=$displayId"
+            }
+        }
+        val bounds = Rect()
+        roots.firstOrNull()?.getBoundsInScreen(bounds)
+        val cx = if (bounds.width() > 0) bounds.centerX().toFloat() else 540f
+        val cy = if (bounds.height() > 0) bounds.centerY().toFloat() else 900f
+        val dx = (bounds.width().takeIf { it > 0 } ?: 1080) * 0.3f
+        val dy = (bounds.height().takeIf { it > 0 } ?: 1920) * 0.3f
+        val ok = when (dir) {
+            "up", "backward" -> swipe(displayId, cx, cy - dy, cx, cy + dy, 320)
+            "left" -> swipe(displayId, cx + dx, cy, cx - dx, cy, 320)
+            "right" -> swipe(displayId, cx - dx, cy, cx + dx, cy, 320)
+            else -> swipe(displayId, cx, cy + dy, cx, cy - dy, 320)
+        }
+        return if (ok) "Scrolled $dir via swipe on displayId=$displayId" else "Scroll failed on displayId=$displayId"
+    }
+
+    private fun collectNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        if (node == null || out.size >= 400) return
+        out += node
+        for (i in 0 until node.childCount) {
+            collectNodes(node.getChild(i), out)
+        }
+    }
+
+    private fun exactMatch(node: AccessibilityNodeInfo, needle: String): Boolean {
+        val t = node.text?.toString()?.trim()
+        val d = node.contentDescription?.toString()?.trim()
+        val id = node.viewIdResourceName?.substringAfterLast("/")?.trim()
+        return needle.equals(t, ignoreCase = true) ||
+            needle.equals(d, ignoreCase = true) ||
+            needle.equals(id, ignoreCase = true)
+    }
+
+    private fun partialMatch(node: AccessibilityNodeInfo, needle: String): Boolean {
+        val t = node.text?.toString().orEmpty()
+        val d = node.contentDescription?.toString().orEmpty()
+        val id = node.viewIdResourceName.orEmpty()
+        return t.contains(needle, ignoreCase = true) ||
+            d.contains(needle, ignoreCase = true) ||
+            id.contains(needle, ignoreCase = true)
     }
 
     suspend fun tap(displayId: Int, x: Float, y: Float): Boolean {

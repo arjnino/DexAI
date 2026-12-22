@@ -96,5 +96,12 @@ class SecuritySuiteTest {
 
         val updated = matrix.withRule(ControlTier.TIER_1_ACCESSIBILITY, RiskCategory.DELETE_DATA, PolicyAction.DENY)
         assertEquals(PolicyAction.DENY, updated.actionFor(ControlTier.TIER_1_ACCESSIBILITY, RiskCategory.DELETE_DATA))
+
+        val open = TierPolicyMatrix.unrestricted()
+        ControlTier.entries.forEach { tier ->
+            RiskCategory.entries.forEach { cat ->
+                assertEquals(PolicyAction.ALLOW, open.actionFor(tier, cat))
+            }
+        }
     }
 }

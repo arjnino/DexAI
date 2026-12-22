@@ -143,6 +143,102 @@ class ProtocolCodecsTest {
     }
 
     @Test
+    fun `gemini client captures thoughtSignature, routes thought parts to reasoning, and replays signatures`() = runBlocking {
+        val sse = """
+            data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"Need screen"},{"functionCall":{"name":"read_screen","args":{"displayId":"27"}},"thoughtSignature":"sig_abc_123"},{"functionCall":{"name":"list_displays","args":{}}}]}}]}
+
+        """.trimIndent() + "\n"
+
+        var capturedReplayBody = ""
+        val (server, port) = startServer("/v1beta/models/gemini-4-helium:streamGenerateContent") { body, _ ->
+            capturedReplayBody = body
+            Triple(200, "text/event-stream", sse)
+        }
+        try {
+            val profile = ProviderProfile("g2", "Gemini", ProviderKind.GEMINI, AuthMode.API_KEY, "http://127.0.0.1:$port/v1beta", "gemini-4-helium")
+            val client = createLlmClient(profile, "gem-key")
+            val events1 = client.streamChat(
+                LlmRequest("gemini-4-helium", "sys", listOf(LlmMessage(LlmRole.USER, "inspect")))
+            ).toList()
+
+            val reasoning = events1.filterIsInstance<LlmStreamEvent.ReasoningDelta>().joinToString("") { it.text }
+            assertEquals("Need screen", reasoning)
+            assertTrue(events1.filterIsInstance<LlmStreamEvent.TextDelta>().isEmpty())
+            val calls = events1.filterIsInstance<LlmStreamEvent.ToolCallReady>().map { it.toolCall }
+            assertEquals(2, calls.size)
+            assertEquals("sig_abc_123", calls[0].thoughtSignature)
+            assertEquals(null, calls[1].thoughtSignature)
+
+            // Turn 2: replay preserved signature + verify unsigned legacy turn gets skip validator
+            client.streamChat(
+                LlmRequest(
+                    "gemini-4-helium",
+                    "sys",
+                    listOf(
+                        LlmMessage(LlmRole.USER, "old"),
+                        LlmMessage(LlmRole.ASSISTANT, "", toolCalls = listOf(ToolCallRequest("c0", "clipboard_read", "{}"))),
+                        LlmMessage(LlmRole.TOOL, "dexai_ok", toolCallId = "c0", toolName = "clipboard_read"),
+                        LlmMessage(LlmRole.ASSISTANT, "", toolCalls = calls),
+                        LlmMessage(LlmRole.TOOL, "ok", toolCallId = calls[0].id, toolName = calls[0].name),
+                        LlmMessage(LlmRole.TOOL, "ok", toolCallId = calls[1].id, toolName = calls[1].name)
+                    )
+                )
+            ).toList()
+            assertTrue("Expected replayed thoughtSignature", capturedReplayBody.contains(""""thoughtSignature":"sig_abc_123""""))
+            assertTrue("Expected legacy validator bypass", capturedReplayBody.contains(""""thoughtSignature":"skip_thought_signature_validator""""))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `gemini client drops leading model turn and merges consecutive tool responses into single user turn`() = runBlocking {
+        val sse = """
+            data: {"candidates":[{"content":{"parts":[{"text":"Merged ok"}]}}]}
+
+        """.trimIndent() + "\n"
+        var capturedBody = ""
+        val (server, port) = startServer("/v1beta/models/gemini-2.5-flash:streamGenerateContent") { body, _ ->
+            capturedBody = body
+            Triple(200, "text/event-stream", sse)
+        }
+        try {
+            val profile = ProviderProfile("g3", "Gemini", ProviderKind.GEMINI, AuthMode.API_KEY, "http://127.0.0.1:$port/v1beta", "gemini-2.5-flash")
+            createLlmClient(profile, "gem-key").streamChat(
+                LlmRequest(
+                    "gemini-2.5-flash",
+                    "sys",
+                    listOf(
+                        LlmMessage(LlmRole.ASSISTANT, "orphan leading assistant"),
+                        LlmMessage(LlmRole.USER, "run two tools"),
+                        LlmMessage(
+                            LlmRole.ASSISTANT,
+                            "",
+                            toolCalls = listOf(
+                                ToolCallRequest("c1", "list_apps", "{}"),
+                                ToolCallRequest("c2", "list_displays", "{}")
+                            )
+                        ),
+                        LlmMessage(LlmRole.TOOL, "apps ok", toolCallId = "c1", toolName = "list_apps"),
+                        LlmMessage(LlmRole.TOOL, "displays ok", toolCallId = "c2", toolName = "list_displays"),
+                        LlmMessage(LlmRole.USER, "[Vision note]")
+                    )
+                )
+            ).toList()
+            val root = kotlinx.serialization.json.Json.parseToJsonElement(capturedBody) as kotlinx.serialization.json.JsonObject
+            val contents = root["contents"] as kotlinx.serialization.json.JsonArray
+            assertEquals(3, contents.size)
+            assertEquals("user", (contents[0] as kotlinx.serialization.json.JsonObject)["role"].toString().trim('"'))
+            assertEquals("model", (contents[1] as kotlinx.serialization.json.JsonObject)["role"].toString().trim('"'))
+            assertEquals("user", (contents[2] as kotlinx.serialization.json.JsonObject)["role"].toString().trim('"'))
+            val mergedParts = (contents[2] as kotlinx.serialization.json.JsonObject)["parts"] as kotlinx.serialization.json.JsonArray
+            assertEquals(3, mergedParts.size)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun `token cost estimator returns zero for local providers and positive for cloud`() {
         assertEquals(0.0, TokenCostEstimator.estimate("llama3.2", 1000, 500, ProviderKind.OLLAMA), 0.0)
         assertEquals(0.0, TokenCostEstimator.estimate("local", 1000, 500, ProviderKind.LM_STUDIO), 0.0)

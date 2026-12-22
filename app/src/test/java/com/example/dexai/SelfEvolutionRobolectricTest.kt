@@ -44,18 +44,21 @@ class SelfEvolutionRobolectricTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `web research blocks http, disallowed domains, localhost, and private SSRF IPs`() = runBlocking {
+    fun `web research allows any public https site while blocking http, localhost, and private SSRF IPs`() = runBlocking {
         val publicDns: (String) -> List<InetAddress> = { listOf(InetAddress.getByAddress(byteArrayOf(93.toByte(), 184.toByte(), 216.toByte(), 34.toByte()))) }
         val research = WebResearchTools(dnsResolver = publicDns)
 
         assertTrue(research.validateUrl("https://developer.android.com/jetpack/compose").isSuccess)
         assertTrue(research.validateUrl("https://kotlinlang.org/docs/home.html").isSuccess)
+        assertTrue(research.validateUrl("https://termux.dev/en/").isSuccess)
+        assertTrue(research.validateUrl("https://f-droid.org/packages/").isSuccess)
 
         val httpRes = research.validateUrl("http://developer.android.com/guide")
         assertTrue(httpRes.isFailure)
         assertTrue(httpRes.exceptionOrNull()?.message.orEmpty().contains("https://", ignoreCase = true))
 
-        val badDomain = research.validateUrl("https://evil.example/payload")
+        val strictResearch = WebResearchTools(restrictToAllowlist = true, dnsResolver = publicDns)
+        val badDomain = strictResearch.validateUrl("https://evil.example/payload")
         assertTrue(badDomain.isFailure)
         assertTrue(badDomain.exceptionOrNull()?.message.orEmpty().contains("allowlist", ignoreCase = true))
 
@@ -70,9 +73,6 @@ class SelfEvolutionRobolectricTest {
 
         val ssrfLan = WebResearchTools(dnsResolver = { listOf(InetAddress.getByAddress(byteArrayOf(192.toByte(), 168.toByte(), 1, 10))) })
         assertTrue(ssrfLan.validateUrl("https://kotlinlang.org/").isFailure)
-
-        val blockedSearch = research.search("compose", preferredDomain = "evil.example")
-        assertTrue(blockedSearch.isFailure)
     }
 
     @Test

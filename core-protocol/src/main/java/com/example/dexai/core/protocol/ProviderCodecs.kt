@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -701,49 +702,70 @@ class GeminiRestClient(
     }
 
     override fun streamChat(request: LlmRequest): Flow<LlmStreamEvent> = flow {
+        // Build turn-normalized Gemini contents:
+        // - never start with a 'model' turn
+        // - merge consecutive same-role turns (critical when multiple TOOL functionResponses occur)
+        // - never emit empty parts arrays
+        val turnParts = mutableListOf<Pair<String, MutableList<kotlinx.serialization.json.JsonElement>>>()
+        for (msg in request.messages) {
+            if (msg.role == LlmRole.SYSTEM) continue
+            val role = if (msg.role == LlmRole.ASSISTANT) "model" else "user"
+            val msgParts = mutableListOf<kotlinx.serialization.json.JsonElement>()
+            if (msg.role == LlmRole.TOOL) {
+                msgParts += buildJsonObject {
+                    put("functionResponse", buildJsonObject {
+                        put("name", msg.toolName ?: "tool")
+                        put("response", buildJsonObject {
+                            put("result", msg.content)
+                        })
+                    })
+                }
+            } else {
+                if (msg.content.isNotBlank()) {
+                    msgParts += buildJsonObject { put("text", msg.content) }
+                }
+                msg.images.filter {
+                    it.base64Data.isNotBlank() && it.base64Data.length <= LlmImageAttachment.MAX_BASE64_CHARS
+                }.forEach { img ->
+                    msgParts += buildJsonObject {
+                        put("inlineData", buildJsonObject {
+                            put("mimeType", img.mimeType)
+                            put("data", img.base64Data)
+                        })
+                    }
+                }
+                val anySigInMsg = msg.toolCalls.any { !it.thoughtSignature.isNullOrBlank() }
+                msg.toolCalls.forEachIndexed { idx, tc ->
+                    val argsObj = runCatching {
+                        json.parseToJsonElement(tc.argumentsJson).jsonObject
+                    }.getOrElse { JsonObject(emptyMap()) }
+                    msgParts += buildJsonObject {
+                        put("functionCall", buildJsonObject {
+                            put("name", tc.name)
+                            put("args", argsObj)
+                        })
+                        val sig = tc.thoughtSignature?.takeIf { it.isNotBlank() }
+                            ?: if (!anySigInMsg && idx == 0) "skip_thought_signature_validator" else null
+                        if (sig != null) {
+                            put("thoughtSignature", sig)
+                        }
+                    }
+                }
+            }
+            if (msgParts.isEmpty()) continue
+            if (turnParts.isEmpty() && role == "model") continue
+            val last = turnParts.lastOrNull()
+            if (last != null && last.first == role) {
+                last.second.addAll(msgParts)
+            } else {
+                turnParts += role to msgParts
+            }
+        }
         val contents = buildJsonArray {
-            for (msg in request.messages) {
-                if (msg.role == LlmRole.SYSTEM) continue
-                val role = if (msg.role == LlmRole.ASSISTANT) "model" else "user"
+            for ((role, partsList) in turnParts) {
                 add(buildJsonObject {
                     put("role", role)
-                    put("parts", buildJsonArray {
-                        if (msg.role == LlmRole.TOOL) {
-                            add(buildJsonObject {
-                                put("functionResponse", buildJsonObject {
-                                    put("name", msg.toolName ?: "tool")
-                                    put("response", buildJsonObject {
-                                        put("result", msg.content)
-                                    })
-                                })
-                            })
-                        } else {
-                            if (msg.content.isNotBlank()) {
-                                add(buildJsonObject { put("text", msg.content) })
-                            }
-                            msg.images.filter {
-                                it.base64Data.isNotBlank() && it.base64Data.length <= LlmImageAttachment.MAX_BASE64_CHARS
-                            }.forEach { img ->
-                                add(buildJsonObject {
-                                    put("inlineData", buildJsonObject {
-                                        put("mimeType", img.mimeType)
-                                        put("data", img.base64Data)
-                                    })
-                                })
-                            }
-                            msg.toolCalls.forEach { tc ->
-                                val argsObj = runCatching {
-                                    json.parseToJsonElement(tc.argumentsJson).jsonObject
-                                }.getOrElse { JsonObject(emptyMap()) }
-                                add(buildJsonObject {
-                                    put("functionCall", buildJsonObject {
-                                        put("name", tc.name)
-                                        put("args", argsObj)
-                                    })
-                                })
-                            }
-                        }
-                    })
+                    put("parts", buildJsonArray { partsList.forEach { add(it) } })
                 })
             }
         }
@@ -821,20 +843,28 @@ class GeminiRestClient(
                         val parts = cand["content"]?.jsonObject?.get("parts")?.jsonArray ?: continue
                         parts.forEach { part ->
                             val po = part.jsonObject
+                            val isThought = po["thought"]?.jsonPrimitive?.booleanOrNull == true
                             po["text"]?.jsonPrimitive?.contentOrNull?.let {
                                 sawAnyContent = true
-                                emit(LlmStreamEvent.TextDelta(it))
+                                if (isThought) {
+                                    emit(LlmStreamEvent.ReasoningDelta(it))
+                                } else {
+                                    emit(LlmStreamEvent.TextDelta(it))
+                                }
                             }
                             po["functionCall"]?.jsonObject?.let { fc ->
                                 val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@let
                                 val args = fc["args"]?.toString() ?: "{}"
+                                val sig = po["thoughtSignature"]?.jsonPrimitive?.contentOrNull
+                                    ?: fc["thoughtSignature"]?.jsonPrimitive?.contentOrNull
                                 sawAnyContent = true
                                 emit(
                                     LlmStreamEvent.ToolCallReady(
                                         ToolCallRequest(
                                             id = "gem_${UUID.randomUUID().toString().take(8)}",
                                             name = name,
-                                            argumentsJson = args
+                                            argumentsJson = args,
+                                            thoughtSignature = sig
                                         )
                                     )
                                 )

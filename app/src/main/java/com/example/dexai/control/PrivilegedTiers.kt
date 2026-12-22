@@ -68,41 +68,46 @@ object PrivilegedTierDetector {
     }
 
     /**
+     * Resolves the deepest verified execution backend automatically so the user does not
+     * need to juggle manual Tier 1 / 2 / 3 switches.
+     */
+    fun resolveUnifiedBestTier(context: Context, rootEnabledByUser: Boolean = true): ControlTier {
+        val status = snapshot(context, rootEnabledByUser)
+        return when {
+            status.rootEnabledByUser && status.rootBinaryDetected -> ControlTier.TIER_3_ROOT
+            status.shizukuBinderReady -> ControlTier.TIER_2_SHIZUKU_SHELL
+            else -> ControlTier.TIER_1_ACCESSIBILITY
+        }
+    }
+
+    /**
      * Resolves the verified effective control tier based on actual runtime checks
      * (Shizuku binder readiness, Root opt-in AND detected su binary).
      */
-    fun effectiveTier(requested: ControlTier, status: TierStatusSnapshot): ControlTier = when (requested) {
-        ControlTier.TIER_3_ROOT ->
-            if (status.rootEnabledByUser && status.rootBinaryDetected) ControlTier.TIER_3_ROOT
-            else ControlTier.TIER_1_ACCESSIBILITY
-        ControlTier.TIER_2_SHIZUKU_SHELL ->
-            if (status.shizukuBinderReady) ControlTier.TIER_2_SHIZUKU_SHELL
-            else ControlTier.TIER_1_ACCESSIBILITY
-        ControlTier.TIER_1_ACCESSIBILITY -> ControlTier.TIER_1_ACCESSIBILITY
+    fun effectiveTier(requested: ControlTier, status: TierStatusSnapshot): ControlTier = when {
+        status.rootEnabledByUser && status.rootBinaryDetected -> ControlTier.TIER_3_ROOT
+        requested == ControlTier.TIER_2_SHIZUKU_SHELL && status.shizukuBinderReady -> ControlTier.TIER_2_SHIZUKU_SHELL
+        else -> ControlTier.TIER_1_ACCESSIBILITY
     }
 
     fun formatStatusSummary(requested: ControlTier, status: TierStatusSnapshot): String {
         val effective = effectiveTier(requested, status)
         val rootNote = when {
-            status.rootEnabledByUser && status.rootBinaryDetected -> "READY (${status.detectedSuPath})"
-            status.rootEnabledByUser -> "UNAVAILABLE (enabled by user, but no su binary detected)"
-            status.rootBinaryDetected -> "DISABLED (OFF in Settings; su at ${status.detectedSuPath})"
-            else -> "UNAVAILABLE (OFF in Settings & no su binary)"
+            status.rootEnabledByUser && status.rootBinaryDetected -> "ACTIVE (${status.detectedSuPath})"
+            status.rootBinaryDetected -> "DETECTED (${status.detectedSuPath}, disabled in Control)"
+            else -> "Not rooted (no su binary)"
         }
         val shizukuNote = when {
             status.shizukuBinderReady -> "READY (UID 2000)"
-            status.shizukuInstalled -> "NOT BOUND (installed, STUB handshake)"
-            else -> "NOT INSTALLED"
+            status.shizukuInstalled -> "INSTALLED (binder not connected)"
+            else -> "Not installed"
         }
         return buildString {
-            appendLine("Verified effective tier: Tier ${effective.level} (${effective.name})")
-            if (effective != requested) {
-                appendLine("Requested tier: Tier ${requested.level} (${requested.name}) — NOT active, fell back to Tier ${effective.level}.")
-            }
-            appendLine("AccessibilityService: ${if (status.accessibilityBound) "BOUND" else "NOT ENABLED"}")
-            appendLine("NotificationListener: ${if (status.notificationsBound) "BOUND" else "NOT ENABLED"}")
-            appendLine("Shizuku (Tier 2): $shizukuNote")
-            append("Root (Tier 3): $rootNote")
+            appendLine("Access Mode: Unified Full Access (active backend: ${effective.name})")
+            appendLine("AccessibilityService: ${if (status.accessibilityBound) "ACTIVE" else "NOT ENABLED"}")
+            appendLine("NotificationListener: ${if (status.notificationsBound) "ACTIVE" else "NOT ENABLED"}")
+            appendLine("Shizuku: $shizukuNote")
+            append("Root (su): $rootNote")
         }
     }
 }

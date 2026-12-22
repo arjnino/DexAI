@@ -20,6 +20,8 @@
     <string name="tier_1_chip">T1</string>
     <string name="tier_2_chip">T2</string>
     <string name="tier_3_chip">T3</string>
+    <string name="full_access_chip">სრული წვდომა</string>
+    <string name="guided_access_chip">პოლიტიკა</string>
     <string name="stop_button">სტოპ</string>
     <string name="kill_switch_desc">აგენტის ყველა მოქმედების სასწრაფო გაჩერება</string>
     <string name="display_selector_label">ეკრანი</string>
@@ -30,10 +32,10 @@
     <!-- Agent Screen -->
     <string name="agent_new_session">ახალი დავალება</string>
     <string name="agent_history">ისტორია</string>
-    <string name="agent_prompt_placeholder">მიწერეთ DexAI-ს რა დაგეგმოს, შეამოწმოს ან გაუშვას…</string>
+    <string name="agent_prompt_placeholder">მიწერეთ DexAI-ს (Enter = გაგზავნა, Shift+Enter = ახალი ხაზი)…</string>
     <string name="agent_send">გაგზავნა</string>
-    <string name="agent_empty_title">ლოკალური DeX აგენტი მზადაა</string>
-    <string name="agent_empty_subtitle">ზემოთ აირჩიეთ ეკრანი და მართვის დონე, შემდეგ სთხოვეთ აგენტს ეკრანის ანალიზი, ფაილების რედაქტირება, ბრძანებები ან MCP ხელსაწყოების გამოძახება.</string>
+    <string name="agent_empty_title">თავისუფალი DeX აგენტი მზადაა</string>
+    <string name="agent_empty_subtitle">აირჩიეთ ეკრანი ზემოთ და მისცით აგენტს სრული დავალება: ეკრანის მართვა, აპები, Termux, ფაილები ან MCP.</string>
     <string name="agent_tokens_cost">ტოკენები: %1$d შემ. / %2$d გამ. • $%3$.4f</string>
     <string name="agent_confirm_title">სარისკო მოქმედების დადასტურება</string>
     <string name="agent_confirm_allow">ერთხელ დაშვება</string>
@@ -128,13 +130,16 @@
     <!-- Control, Displays, Security & Permissions Screen -->
     <string name="security_displays_title">ეკრანები და DeX</string>
     <string name="security_refresh_displays">განახლება</string>
-    <string name="security_tiers_title">მართვის დონეები</string>
-    <string name="security_tier1_desc">დონე 1 — AccessibilityService (UI ხე, ჟესტები, სქრინშოტი displayId-ით)</string>
-    <string name="security_tier2_desc">დონე 2 — Shizuku / Wireless Debugging (არ არის დაკავშირებული)</string>
-    <string name="security_tier3_desc">დონე 3 — არჩევითი Root (ნაგულისხმევად გამორთულია)</string>
+    <string name="security_tiers_title">ერთიანი სრული წვდომა</string>
+    <string name="security_unrestricted_title">შეუზღუდავი AI ავტონომია</string>
+    <string name="security_unrestricted_desc">მოდელი ასრულებს ყველა ინსტრუმენტს დამოუკიდებლად, დამატებითი დადასტურების ფანჯრების გარეშე (სტოპ და 3× ხმის დაწევა ყოველთვის მუშაობს).</string>
+    <string name="security_tier1_desc">AccessibilityService (UI ხე, click_node, ჟესტები, სქრინშოტი displayId-ით)</string>
+    <string name="security_tier2_desc">Shizuku / Wireless Debugging (ავტომატურად გამოიყენება ჩართვისას)</string>
+    <string name="security_tier3_desc">Root (su) ავტო-გამოყენება (თუ მოწყობილობა დარუთულია)</string>
     <string name="security_kill_title">სასწრაფო გაჩერება</string>
     <string name="security_vol_kill_label">გაჩერება ხმის დაწევით (3×)</string>
-    <string name="security_policy_title">სარისკო მოქმედებების პოლიტიკა</string>
+    <string name="security_policy_title">მოქმედებების პოლიტიკა</string>
+    <string name="security_allow_all_btn">ყველას დაშვება</string>
     <string name="security_perms_title">უფლებები და განმარტება</string>
     <string name="security_audit_title">ლოკალური აუდიტის ჟურნალი</string>
     <string name="security_audit_clear">გასუფთავება</string>
@@ -174,8 +179,8 @@
     <string name="evo_audit_title">თვით-აუდიტი</string>
     <string name="evo_run_audit">აუდიტის გაშვება</string>
     <string name="evo_audit_subtitle">ამოწმებს რეალურ დიაგნოსტიკურ ლოგებს (ქრაშები, შეცდომები, წყვეტები, ნელი პასუხები), სარეზერვო ასლს და Build სერვერს კონკრეტული შესწორებების შესათავაზებლად.</string>
-    <string name="evo_research_title">ვებ-კვლევა (ნებადართული სია)</string>
-    <string name="evo_research_subtitle">მხოლოდ HTTPS ძიება დაშვებულ ტექნიკურ დოკუმენტაციაში (Android, Kotlin, GitHub, NVIDIA, OpenAI, Anthropic, Google AI) SSRF დაცვით.</string>
+    <string name="evo_research_title">ღია ვებ-კვლევა (HTTPS)</string>
+    <string name="evo_research_subtitle">ეძებს ღია ვებში და კითხულობს ნებისმიერ საჯარო HTTPS მისამართს (ლოკალური LAN IP SSRF დაცვით).</string>
     <string name="evo_research_hint">დოკუმენტაცია, Kotlin, Compose, DeX…</string>
     <string name="evo_add_proposal">რიგში დამატება</string>
     <string name="evo_queue_title">ევოლუციის რიგი</string>

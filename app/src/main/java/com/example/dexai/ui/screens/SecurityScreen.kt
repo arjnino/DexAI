@@ -88,6 +88,7 @@ fun SecurityScreen(
     onToggleTheme: () -> Unit,
     onSetLanguage: (String) -> Unit,
     onSetRootEnabled: (Boolean) -> Unit,
+    onSetUnrestrictedMode: (Boolean) -> Unit = {},
     onSetVolumeKill: (Boolean) -> Unit,
     onUpdatePolicy: (ControlTier, RiskCategory, PolicyAction) -> Unit,
     onClearAudit: () -> Unit,
@@ -110,7 +111,6 @@ fun SecurityScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var policyTierTab by remember { mutableStateOf(ControlTier.TIER_1_ACCESSIBILITY) }
 
     val notifGrantedInitial = remember(context) {
         if (Build.VERSION.SDK_INT >= 33) {
@@ -236,7 +236,7 @@ fun SecurityScreen(
             }
         }
 
-        // Control Tiers + Emergency Kill Switch
+        // Unified Full Access Mode
         item {
             SectionHeader(tr(R.string.security_tiers_title))
             Spacer(Modifier.height(6.dp))
@@ -247,6 +247,26 @@ fun SecurityScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(tr(R.string.security_unrestricted_title), style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                tr(R.string.security_unrestricted_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = prefs.unrestrictedMode,
+                            onCheckedChange = onSetUnrestrictedMode,
+                            modifier = Modifier.testTag("unrestricted_mode_switch")
+                        )
+                    }
+                    HorizontalDivider()
                     TierRow(
                         label = tr(R.string.security_tier1_desc),
                         status = if (tierStatus.accessibilityBound) "ACTIVE" else "NOT ENABLED",
@@ -255,7 +275,11 @@ fun SecurityScreen(
                     HorizontalDivider()
                     TierRow(
                         label = tr(R.string.security_tier2_desc),
-                        status = if (tierStatus.shizukuInstalled) "INSTALLED (STUB)" else "NOT INSTALLED",
+                        status = when {
+                            tierStatus.shizukuBinderReady -> "READY"
+                            tierStatus.shizukuInstalled -> "INSTALLED"
+                            else -> "NOT INSTALLED"
+                        },
                         ok = tierStatus.shizukuBinderReady
                     )
                     HorizontalDivider()
@@ -267,9 +291,9 @@ fun SecurityScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(tr(R.string.security_tier3_desc), style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                if (tierStatus.rootBinaryDetected) "su detected: ${tierStatus.detectedSuPath}" else "No su binary detected",
+                                if (tierStatus.rootBinaryDetected) "su detected: ${tierStatus.detectedSuPath}" else "No su binary detected on device",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (tierStatus.rootBinaryDetected) WarningAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (tierStatus.rootBinaryDetected) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
@@ -354,22 +378,19 @@ fun SecurityScreen(
             )
         }
 
-        // Per-Tier Risk Policy Matrix (stacked per category so narrow phones never clip!)
+        // Unified Action Policy Matrix
         item {
-            SectionHeader(tr(R.string.security_policy_title))
-            Spacer(Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ControlTier.entries.forEach { t ->
-                    FilterChip(
-                        selected = policyTierTab == t,
-                        onClick = { policyTierTab = t },
-                        label = { Text("Tier ${t.level}") }
-                    )
+            SectionHeader(
+                title = tr(R.string.security_policy_title),
+                action = {
+                    OutlinedButton(
+                        onClick = { onSetUnrestrictedMode(true) },
+                        modifier = Modifier.testTag("allow_all_policy_button")
+                    ) {
+                        Text(tr(R.string.security_allow_all_btn))
+                    }
                 }
-            }
+            )
             Spacer(Modifier.height(6.dp))
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -378,9 +399,10 @@ fun SecurityScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val effectiveMatrix = prefs.effectivePolicyMatrix()
                     val editableCategories = RiskCategory.entries.filter { it != RiskCategory.LOW_OBSERVE }
                     editableCategories.forEachIndexed { idx, cat ->
-                        val current = prefs.policyMatrix.actionFor(policyTierTab, cat)
+                        val current = effectiveMatrix.actionFor(ControlTier.TIER_1_ACCESSIBILITY, cat)
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 cat.name.replace('_', ' '),
@@ -393,7 +415,7 @@ fun SecurityScreen(
                                 PolicyAction.entries.forEach { action ->
                                     FilterChip(
                                         selected = current == action,
-                                        onClick = { onUpdatePolicy(policyTierTab, cat, action) },
+                                        onClick = { onUpdatePolicy(ControlTier.TIER_1_ACCESSIBILITY, cat, action) },
                                         label = { Text(action.name, style = MaterialTheme.typography.labelSmall) }
                                     )
                                 }

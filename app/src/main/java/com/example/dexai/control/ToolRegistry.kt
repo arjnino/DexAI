@@ -20,6 +20,7 @@ import com.example.dexai.diagnostics.DiagnosticsLogger
 import com.example.dexai.display.DisplayTargetManager
 import com.example.dexai.selfdev.BuildBridgeClient
 import com.example.dexai.selfdev.CodeRepoTools
+import com.example.dexai.selfdev.CompanionBootstrap
 import com.example.dexai.selfdev.LogcatReader
 import com.example.dexai.selfdev.SelfUpdateManager
 import com.example.dexai.selfdev.WebResearchTools
@@ -169,18 +170,18 @@ class ToolRegistry(
             )
             list += ToolDefinition(
                 "web_search",
-                "Search allowlisted developer documentation (Android, Kotlin, GitHub, NVIDIA, OpenAI, Anthropic, Google AI) over HTTPS with SSRF filtering.",
+                "Search the open web over HTTPS via DuckDuckGo (supports optional preferred domain filter).",
                 objSchema(
                     "query" to "Search query",
-                    "domain" to "Optional preferred allowlisted domain (e.g. developer.android.com)",
+                    "domain" to "Optional preferred domain (e.g. developer.android.com)",
                     "maxResults" to "Max results 1-10 (default 6)"
                 )
             )
             list += ToolDefinition(
                 "fetch_url",
-                "Fetch plain text from an allowlisted HTTPS URL (blocks redirects, HTTP, localhost, and private IPs).",
+                "Fetch plain text from any public https:// URL (blocks private LAN/loopback SSRF IPs).",
                 objSchema(
-                    "url" to "Full https:// URL on an allowlisted domain",
+                    "url" to "Full https:// URL",
                     "maxChars" to "Max returned characters (default 14000)"
                 )
             )
@@ -208,12 +209,32 @@ class ToolRegistry(
             )
             if (status.accessibilityBound) {
                 list += ToolDefinition("screenshot", "Capture screenshot metadata/frame on the targeted displayId (also saves JPEG to cache).", objSchema("displayId" to "Optional target displayId integer"))
+                list += ToolDefinition("click_node", "Find and click a UI button, label, switch, or field by visible text, contentDescription, or viewId on displayId (safer and more accurate than guessing tap coordinates).", objSchema("query" to "Visible label, description, or resource ID fragment", "displayId" to "Optional displayId"))
+                list += ToolDefinition("scroll", "Scroll the active window on displayId (down, up, left, right).", objSchema("direction" to "down|up|left|right", "displayId" to "Optional displayId"))
                 list += ToolDefinition("tap", "Tap screen coordinates (x, y) on target displayId.", objSchema("x" to "X pixel coordinate", "y" to "Y pixel coordinate", "displayId" to "Optional displayId"))
                 list += ToolDefinition("swipe", "Swipe from (x1, y1) to (x2, y2) on target displayId.", objSchema("x1" to "Start X", "y1" to "Start Y", "x2" to "End X", "y2" to "End Y", "durationMs" to "Duration in ms", "displayId" to "Optional displayId"))
                 list += ToolDefinition("type_text", "Type text into the currently focused editable field on displayId.", objSchema("text" to "Text to insert", "displayId" to "Optional displayId"))
                 list += ToolDefinition("press_key", "Perform global navigation key: back, home, recents, notifications, quick_settings, power_dialog.", objSchema("action" to "Global action name"))
             }
+            list += ToolDefinition("list_apps", "List installed launchable Android apps (label and packageName) matching an optional search query.", objSchema("query" to "Optional case-insensitive app name or package filter"))
             list += ToolDefinition("launch_app", "Launch an installed Android app by package name.", objSchema("packageName" to "Android package name"))
+            list += ToolDefinition(
+                "install_companion_app",
+                "Download the latest official signed GitHub Release APK for Termux or Shizuku (matching device ABI), verify it, and open the Android installer (user confirmation required).",
+                objSchema(
+                    "app" to "Companion app key: termux or shizuku",
+                    "reinstall" to "Optional true/false (default false)"
+                )
+            )
+            list += ToolDefinition(
+                "termux_exec",
+                "Dispatch a bash command directly to Termux (com.termux.RUN_COMMAND) once Termux is installed and external apps are allowed.",
+                objSchema(
+                    "command" to "Bash command to run inside Termux",
+                    "workdir" to "Optional working directory inside Termux",
+                    "background" to "Optional true/false (default true)"
+                )
+            )
             list += ToolDefinition("clipboard_read", "Read current text from Android clipboard.", objSchema())
             list += ToolDefinition("clipboard_write", "Write text to Android clipboard.", objSchema("text" to "Text to copy"))
             if (status.notificationsBound) {
@@ -305,6 +326,16 @@ class ToolRegistry(
                     if (service == null) "[AccessibilityService not enabled] Cannot capture screenshot on displayId=$targetId."
                     else service.captureScreenshotMeta(targetId).getOrElse { "Screenshot error: ${it.message}" }
                 }
+                "click_node" -> {
+                    val query = args["query"]?.jsonPrimitive?.contentOrNull ?: error("Missing query")
+                    if (service == null) "[AccessibilityService not enabled] click_node('$query') blocked."
+                    else service.clickNode(targetId, query).getOrThrow()
+                }
+                "scroll" -> {
+                    val direction = args["direction"]?.jsonPrimitive?.contentOrNull ?: "down"
+                    if (service == null) "[AccessibilityService not enabled] scroll('$direction') blocked."
+                    else service.scrollScreen(targetId, direction)
+                }
                 "tap" -> {
                     val x = args["x"]?.jsonPrimitive?.floatOrNull ?: error("Missing x")
                     val y = args["y"]?.jsonPrimitive?.floatOrNull ?: error("Missing y")
@@ -323,12 +354,37 @@ class ToolRegistry(
                 "type_text" -> {
                     val text = args["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     if (service == null) "[AccessibilityService not enabled] Text input blocked."
-                    else if (service.typeTextIntoFocused(targetId, text)) "Typed ${text.length} chars" else "No focused editable input found"
+                    else if (service.typeTextIntoFocused(targetId, text)) "Typed ${text.length} chars"
+                    else "No focused editable input found on displayId=$targetId. Call click_node on the target field first, or use clipboard_write."
                 }
                 "press_key" -> {
                     val action = args["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     if (service == null) "[AccessibilityService not enabled] Global key '$action' blocked."
                     else if (service.performGlobal(action)) "Performed global action: $action" else "Unsupported action: $action"
+                }
+                "list_apps" -> {
+                    val filter = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val pm = context.packageManager
+                    val queryIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    val resolved = pm.queryIntentActivities(queryIntent, 0)
+                        .mapNotNull { ri ->
+                            val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+                            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
+                            label to pkg
+                        }
+                        .distinctBy { it.second }
+                        .filter { (label, pkg) ->
+                            filter.isEmpty() ||
+                                label.contains(filter, ignoreCase = true) ||
+                                pkg.contains(filter, ignoreCase = true)
+                        }
+                        .sortedBy { it.first.lowercase() }
+                    if (resolved.isEmpty()) {
+                        if (filter.isEmpty()) "No launchable apps visible." else "No installed launchable apps matching '$filter'."
+                    } else {
+                        val shown = resolved.take(60).joinToString("\n") { (label, pkg) -> "$label | $pkg" }
+                        if (resolved.size > 60) "$shown\n... (${resolved.size - 60} more; pass query filter to narrow)" else shown
+                    }
                 }
                 "launch_app" -> {
                     val pkg = args["packageName"]?.jsonPrimitive?.contentOrNull ?: error("Missing packageName")
@@ -337,6 +393,25 @@ class ToolRegistry(
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(launch)
                     "Launched $pkg"
+                }
+                "install_companion_app" -> {
+                    val appKey = args["app"]?.jsonPrimitive?.contentOrNull ?: error("Missing app ('termux' or 'shizuku')")
+                    val reinstall = args["reinstall"]?.jsonPrimitive?.booleanOrNull
+                        ?: args["reinstall"]?.jsonPrimitive?.contentOrNull?.equals("true", ignoreCase = true)
+                        ?: false
+                    CompanionBootstrap(context, selfUpdate)
+                        .installCompanionApp(appKey, workspaceRoot, reinstall)
+                        .getOrThrow()
+                }
+                "termux_exec" -> {
+                    val command = args["command"]?.jsonPrimitive?.contentOrNull ?: error("Missing command")
+                    val workdir = args["workdir"]?.jsonPrimitive?.contentOrNull
+                    val background = args["background"]?.jsonPrimitive?.booleanOrNull
+                        ?: args["background"]?.jsonPrimitive?.contentOrNull?.equals("false", ignoreCase = true)?.not()
+                        ?: true
+                    CompanionBootstrap(context, selfUpdate)
+                        .runTermuxCommand(command, workdir, background)
+                        .getOrThrow()
                 }
                 "clipboard_read" -> withContext(Dispatchers.Main) {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -624,9 +699,10 @@ class ToolRegistry(
         private const val MAX_RAW_JPEG_BYTES = 1_450_000
 
         private val SANDBOX_BLOCKED_TOOLS = setOf(
-            "launch_app", "intent", "clipboard_write", "clipboard_read",
-            "tap", "swipe", "type_text", "press_key", "screenshot",
+            "list_apps", "launch_app", "intent", "clipboard_write", "clipboard_read",
+            "click_node", "scroll", "tap", "swipe", "type_text", "press_key", "screenshot",
             "list_notifications", "open_sandbox_window",
+            "install_companion_app", "termux_exec",
             "git", "build_exec", "download_apk", "sync_to_build_server", "write_build_server_script",
             "web_search", "fetch_url",
             "apk_backup", "apk_install", "apk_rollback"

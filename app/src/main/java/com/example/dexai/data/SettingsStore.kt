@@ -20,17 +20,21 @@ data class AppPreferences(
     val languageTag: String = "en",
     val darkTheme: Boolean = true,
     val defaultTier: ControlTier = ControlTier.TIER_1_ACCESSIBILITY,
-    val rootEnabled: Boolean = false, // Optional Tier 3 OFF by default
+    val rootEnabled: Boolean = true, // Auto-use su whenever present on device
+    val unrestrictedMode: Boolean = true, // Full AI autonomy without confirmation popups
     val volumeKillSwitchEnabled: Boolean = true,
     val targetDisplayId: Int = 0,
-    val policyMatrix: TierPolicyMatrix = TierPolicyMatrix(),
+    val policyMatrix: TierPolicyMatrix = TierPolicyMatrix.unrestricted(),
     val buildBridgeUrl: String = BuildBridgeClient.DEFAULT_URL,
     val lastSessionId: String = "",
     val lastProviderId: String = "",
     val lastModelOverride: String = "",
     val lastTaskStatus: String = "",
     val forceVisionProviderIds: Set<String> = emptySet()
-)
+) {
+    fun effectivePolicyMatrix(): TierPolicyMatrix =
+        if (unrestrictedMode) TierPolicyMatrix.unrestricted() else policyMatrix
+}
 
 class SettingsStore(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -49,6 +53,7 @@ class SettingsStore(private val context: Context) {
         val LAST_MODEL_OVERRIDE = stringPreferencesKey("last_model_override")
         val LAST_TASK_STATUS = stringPreferencesKey("last_task_status")
         val FORCE_VISION_IDS = androidx.datastore.preferences.core.stringSetPreferencesKey("force_vision_provider_ids")
+        val UNRESTRICTED = booleanPreferencesKey("unrestricted_mode")
     }
 
     val preferences: Flow<AppPreferences> = context.dexAiDataStore.data.map { prefs ->
@@ -58,13 +63,14 @@ class SettingsStore(private val context: Context) {
 
         val matrix = prefs[Keys.POLICY_JSON]?.let { raw ->
             runCatching { json.decodeFromString<TierPolicyMatrix>(raw) }.getOrNull()
-        } ?: TierPolicyMatrix()
+        } ?: TierPolicyMatrix.unrestricted()
 
         AppPreferences(
             languageTag = prefs[Keys.LANG] ?: "en",
             darkTheme = prefs[Keys.DARK] ?: true,
             defaultTier = tier,
-            rootEnabled = prefs[Keys.ROOT] ?: false,
+            rootEnabled = prefs[Keys.ROOT] ?: true,
+            unrestrictedMode = prefs[Keys.UNRESTRICTED] ?: true,
             volumeKillSwitchEnabled = prefs[Keys.VOL_KILL] ?: true,
             targetDisplayId = prefs[Keys.DISPLAY_ID] ?: 0,
             policyMatrix = matrix,
@@ -91,6 +97,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setRootEnabled(enabled: Boolean) {
         context.dexAiDataStore.edit { it[Keys.ROOT] = enabled }
+    }
+
+    suspend fun setUnrestrictedMode(enabled: Boolean) {
+        context.dexAiDataStore.edit { it[Keys.UNRESTRICTED] = enabled }
     }
 
     suspend fun setVolumeKillSwitch(enabled: Boolean) {

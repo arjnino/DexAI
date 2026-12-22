@@ -25,9 +25,11 @@ class WebResearchTools(
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(25, TimeUnit.SECONDS)
-        .followRedirects(false)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build(),
     private val allowedDomains: Set<String> = DEFAULT_ALLOWED_DOMAINS,
+    private val restrictToAllowlist: Boolean = false,
     private val dnsResolver: (String) -> List<InetAddress> = { host -> InetAddress.getAllByName(host).toList() }
 ) {
     fun validateUrl(rawUrl: String): Result<URI> = runCatching {
@@ -36,7 +38,9 @@ class WebResearchTools(
         require(scheme == "https") { "Only https:// URLs are allowed (got $scheme://)" }
         val host = uri.host?.lowercase()?.trimEnd('.') ?: error("Missing host")
         require(host != "localhost" && !host.endsWith(".local")) { "Loopback/local host blocked: $host" }
-        require(isAllowedDomain(host)) { "Domain '$host' is not in the research allowlist." }
+        if (restrictToAllowlist) {
+            require(isAllowedDomain(host)) { "Domain '$host' is not in the research allowlist." }
+        }
 
         val addrs = dnsResolver(host)
         require(addrs.isNotEmpty()) { "Could not resolve host: $host" }
@@ -62,7 +66,9 @@ class WebResearchTools(
                 require(trimmed.isNotBlank()) { "Search query must not be empty" }
                 val effectiveQuery = if (preferredDomain.isNotBlank()) {
                     val d = preferredDomain.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore('/')
-                    require(isAllowedDomain(d)) { "Preferred domain '$d' is not in the research allowlist." }
+                    if (restrictToAllowlist) {
+                        require(isAllowedDomain(d)) { "Preferred domain '$d' is not in the research allowlist." }
+                    }
                     "site:$d $trimmed"
                 } else {
                     trimmed
@@ -96,10 +102,6 @@ class WebResearchTools(
                 .build()
 
             httpClient.newCall(req).execute().use { resp ->
-                if (resp.code in 300..399) {
-                    val loc = resp.header("Location").orEmpty()
-                    error("Redirect blocked (HTTP ${resp.code}) -> ${loc.take(120)}")
-                }
                 if (!resp.isSuccessful) error("Fetch HTTP ${resp.code}")
                 val raw = resp.body?.string().orEmpty().take(250_000)
                 val ct = resp.header("Content-Type").orEmpty().lowercase()

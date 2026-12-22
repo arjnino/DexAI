@@ -64,7 +64,8 @@ enum class LlmRole {
 data class ToolCallRequest(
     val id: String,
     val name: String,
-    val argumentsJson: String
+    val argumentsJson: String,
+    val thoughtSignature: String? = null
 )
 
 @Serializable

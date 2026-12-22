@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Smartphone
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.dexai.control.TierStatusSnapshot
 import com.example.dexai.core.security.ControlTier
 import com.example.dexai.display.TargetDisplay
 import com.example.dexai.ui.tr
@@ -48,7 +50,7 @@ import com.example.ui.theme.WarningAmber
  * Compact persistent top control bar visible on every tab:
  * - active phase status (+ elapsed seconds when running)
  * - always-visible emergency STOP kill button
- * - compact per-session Control Tier switcher (T1 / T2 / T3) that never clips
+ * - single unified Full Access indicator pill (auto-resolves deepest access)
  * - multi-display selector (Phone vs Samsung DeX / external displayId)
  */
 @Composable
@@ -60,7 +62,10 @@ fun PersistentControlBar(
     displays: List<TargetDisplay>,
     selectedDisplayId: Int,
     rootEnabled: Boolean,
-    onSelectTier: (ControlTier) -> Unit,
+    tierStatus: TierStatusSnapshot? = null,
+    unrestrictedMode: Boolean = true,
+    onFullAccessClick: () -> Unit = {},
+    onSelectTier: (ControlTier) -> Unit = {},
     onSelectDisplay: (Int) -> Unit,
     onEmergencyStop: () -> Unit,
     modifier: Modifier = Modifier
@@ -156,40 +161,47 @@ fun PersistentControlBar(
                 }
             }
 
-            // Row 2: T1 / T2 / T3 pills + Display selector — all fit cleanly on 360dp phone width
+            // Row 2: Unified Full Access pill + Display selector
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                ControlTier.entries.forEach { tier ->
-                    val label = when (tier) {
-                        ControlTier.TIER_1_ACCESSIBILITY -> tr(R.string.tier_1_chip)
-                        ControlTier.TIER_2_SHIZUKU_SHELL -> tr(R.string.tier_2_chip)
-                        ControlTier.TIER_3_ROOT -> tr(R.string.tier_3_chip)
-                    }
-                    val locked = tier == ControlTier.TIER_3_ROOT && !rootEnabled
-                    val selected = activeTier == tier
-                    Surface(
-                        onClick = { onSelectTier(tier) },
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-                        ),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("tier_chip_${tier.level}")
+                val accessSuffix = when {
+                    tierStatus?.rootBinaryDetected == true && rootEnabled -> " • Root"
+                    tierStatus?.accessibilityBound == true -> " • A11y"
+                    else -> ""
+                }
+                val baseLabel = if (unrestrictedMode) tr(R.string.full_access_chip) else tr(R.string.guided_access_chip)
+                Surface(
+                    onClick = {
+                        onFullAccessClick()
+                        onSelectTier(activeTier)
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("full_access_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AllInclusive,
+                            contentDescription = baseLabel,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
                         Text(
-                            text = if (locked) "$label•off" else label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                            ),
-                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = "$baseLabel$accessSuffix",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                             maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

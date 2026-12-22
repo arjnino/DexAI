@@ -179,6 +179,7 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
                 app.volumeKillSwitchEnabled = p.volumeKillSwitchEnabled
                 app.latestBuildBridgeUrl = p.buildBridgeUrl
                 app.forceVisionProviderIds = p.forceVisionProviderIds
+                _sessionTier.value = PrivilegedTierDetector.resolveUnifiedBestTier(app, p.rootEnabled)
                 refreshTierStatus(p.rootEnabled)
             }
         }
@@ -213,10 +214,11 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
             val restoredSession = savedPrefs.lastSessionId.takeIf { it.isNotBlank() }?.let { id ->
                 allSessions.firstOrNull { it.id == id } ?: repo.getSession(id)
             }
+            val bestTier = PrivilegedTierDetector.resolveUnifiedBestTier(app, savedPrefs.rootEnabled)
+            _sessionTier.value = bestTier
             when {
                 restoredSession != null -> {
                     _activeSessionId.value = restoredSession.id
-                    runCatching { ControlTier.valueOf(restoredSession.controlTier) }.getOrNull()?.let { _sessionTier.value = it }
                     displayManager.selectDisplay(restoredSession.targetDisplayId)
                     if (_selectedProviderId.value == null) {
                         _selectedProviderId.value = restoredSession.providerId
@@ -226,7 +228,7 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
                 allSessions.isEmpty() -> {
                     val created = repo.createSession(
                         title = "Session 1",
-                        tier = savedPrefs.defaultTier,
+                        tier = bestTier,
                         displayId = displayManager.selectedDisplayId.value
                     )
                     _activeSessionId.value = created.id
@@ -264,21 +266,25 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTier(tier: ControlTier) {
-        if (tier == ControlTier.TIER_3_ROOT && !prefs.value.rootEnabled) {
-            showToast("Enable Tier 3 Root opt-in in Control tab first (OFF by default).")
-            return
-        }
-        _sessionTier.value = tier
-        viewModelScope.launch { settings.setDefaultTier(tier) }
+        val unified = PrivilegedTierDetector.resolveUnifiedBestTier(app, prefs.value.rootEnabled)
+        _sessionTier.value = unified
+        viewModelScope.launch { settings.setDefaultTier(unified) }
     }
 
     fun setRootEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settings.setRootEnabled(enabled)
-            if (!enabled && _sessionTier.value == ControlTier.TIER_3_ROOT) {
-                _sessionTier.value = ControlTier.TIER_1_ACCESSIBILITY
-            }
+            _sessionTier.value = PrivilegedTierDetector.resolveUnifiedBestTier(app, enabled)
             refreshTierStatus(enabled)
+        }
+    }
+
+    fun setUnrestrictedMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settings.setUnrestrictedMode(enabled)
+            if (enabled) {
+                settings.savePolicyMatrix(com.example.dexai.core.security.TierPolicyMatrix.unrestricted())
+            }
         }
     }
 
@@ -289,7 +295,12 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updatePolicy(tier: ControlTier, category: RiskCategory, action: PolicyAction) {
         viewModelScope.launch {
-            settings.savePolicyMatrix(prefs.value.policyMatrix.withRule(tier, category, action))
+            var updated = prefs.value.effectivePolicyMatrix()
+            ControlTier.entries.forEach { t ->
+                updated = updated.withRule(t, category, action)
+            }
+            settings.setUnrestrictedMode(false)
+            settings.savePolicyMatrix(updated)
         }
     }
 
@@ -384,14 +395,16 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
 
                 settings.setLastSessionId(sid)
                 settings.setLastTaskStatus("RUNNING")
+                val unifiedTier = PrivilegedTierDetector.resolveUnifiedBestTier(app, prefs.value.rootEnabled)
+                _sessionTier.value = unifiedTier
                 agentEngine.runTask(
                     sessionId = sid,
                     userPrompt = trimmed,
-                    tier = _sessionTier.value,
+                    tier = unifiedTier,
                     displayId = displayManager.selectedDisplayId.value,
                     preferredProviderId = _selectedProviderId.value,
                     modelOverride = _selectedModelOverride.value,
-                    policyMatrix = prefs.value.policyMatrix,
+                    policyMatrix = prefs.value.effectivePolicyMatrix(),
                     rootEnabledByUser = prefs.value.rootEnabled
                 )
             } finally {
@@ -406,14 +419,15 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val lastUser = repo.getMessages(sid).lastOrNull { it.role == "USER" }?.content ?: return@launch
+                val unifiedTier = PrivilegedTierDetector.resolveUnifiedBestTier(app, prefs.value.rootEnabled)
                 agentEngine.runTask(
                     sessionId = sid,
                     userPrompt = lastUser,
-                    tier = _sessionTier.value,
+                    tier = unifiedTier,
                     displayId = displayManager.selectedDisplayId.value,
                     preferredProviderId = _selectedProviderId.value,
                     modelOverride = _selectedModelOverride.value,
-                    policyMatrix = prefs.value.policyMatrix,
+                    policyMatrix = prefs.value.effectivePolicyMatrix(),
                     rootEnabledByUser = prefs.value.rootEnabled,
                     recordUserMessage = false
                 )
@@ -428,14 +442,15 @@ class DexAIViewModel(application: Application) : AndroidViewModel(application) {
         if (!isDispatchingPrompt.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
+                val unifiedTier = PrivilegedTierDetector.resolveUnifiedBestTier(app, prefs.value.rootEnabled)
                 agentEngine.runTask(
                     sessionId = sid,
                     userPrompt = "Continue strictly from where your previous response stopped, without repeating previous text.",
-                    tier = _sessionTier.value,
+                    tier = unifiedTier,
                     displayId = displayManager.selectedDisplayId.value,
                     preferredProviderId = _selectedProviderId.value,
                     modelOverride = _selectedModelOverride.value,
-                    policyMatrix = prefs.value.policyMatrix,
+                    policyMatrix = prefs.value.effectivePolicyMatrix(),
                     rootEnabledByUser = prefs.value.rootEnabled
                 )
             } finally {

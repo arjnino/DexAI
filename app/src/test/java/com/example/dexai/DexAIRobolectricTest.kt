@@ -1,6 +1,8 @@
 package com.example.dexai
 
 import android.content.Context
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
@@ -9,9 +11,12 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.withKeyDown
 import androidx.test.core.app.ApplicationProvider
 import com.example.dexai.agent.AgentRuntimeState
 import com.example.dexai.control.PrivilegedTierDetector
@@ -188,9 +193,9 @@ class DexAIRobolectricTest {
     }
 
     @Test
-    fun `persistent control bar shows compact tier chips elapsed time and stop button`() {
+    fun `persistent control bar shows unified full access pill elapsed time and stop button`() {
         var stopped = false
-        var pickedTier: ControlTier? = null
+        var fullAccessClicked = false
         composeRule.setContent {
             DexAITheme(darkTheme = true) {
                 PersistentControlBar(
@@ -200,8 +205,9 @@ class DexAIRobolectricTest {
                     activeTier = ControlTier.TIER_1_ACCESSIBILITY,
                     displays = listOf(sampleDisplay),
                     selectedDisplayId = 0,
-                    rootEnabled = false,
-                    onSelectTier = { pickedTier = it },
+                    rootEnabled = true,
+                    unrestrictedMode = true,
+                    onFullAccessClick = { fullAccessClicked = true },
                     onSelectDisplay = {},
                     onEmergencyStop = { stopped = true }
                 )
@@ -209,8 +215,8 @@ class DexAIRobolectricTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("PLANNING 12s").assertIsDisplayed()
-        composeRule.onNodeWithTag("tier_chip_2").performClick()
-        assertEquals(ControlTier.TIER_2_SHIZUKU_SHELL, pickedTier)
+        composeRule.onNodeWithTag("full_access_chip").assertIsDisplayed().performClick()
+        assertTrue(fullAccessClicked)
         composeRule.onNodeWithTag("emergency_stop_button").performClick()
         assertTrue(stopped)
     }
@@ -393,5 +399,52 @@ class DexAIRobolectricTest {
         composeRule.onNodeWithTag("agent_send_button").performClick()
         composeRule.waitForIdle()
         assertEquals(1, sentCount)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun `agent prompt inserts newline on shift+enter and sends on plain enter`() {
+        val sentPayloads = mutableListOf<String>()
+        composeRule.setContent {
+            DexAITheme(darkTheme = true) {
+                AgentScreen(
+                    sessions = emptyList(),
+                    activeSessionId = "s1",
+                    messages = emptyList(),
+                    providers = emptyList(),
+                    hasUsableProvider = true,
+                    selectedProviderId = null,
+                    selectedModelOverride = null,
+                    agentState = AgentRuntimeState(isRunning = false),
+                    activeDisplayLabel = "#27 DeX",
+                    onNewSession = {},
+                    onSelectSession = {},
+                    onDeleteSession = {},
+                    onSelectProviderModel = { _, _ -> },
+                    onSendPrompt = { sentPayloads += it },
+                    onResolveConfirmation = {},
+                    onOpenProviders = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        val input = composeRule.onNodeWithTag("agent_prompt_input")
+        input.performClick()
+        input.performTextInput("line1")
+        input.performKeyInput {
+            withKeyDown(Key.ShiftLeft) {
+                pressKey(Key.Enter)
+            }
+        }
+        composeRule.waitForIdle()
+        assertTrue("Shift+Enter must NOT send prompt", sentPayloads.isEmpty())
+
+        input.performTextInput("line2")
+        input.performKeyInput {
+            pressKey(Key.Enter)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, sentPayloads.size)
+        assertEquals("line1\nline2", sentPayloads.single())
     }
 }

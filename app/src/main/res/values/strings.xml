@@ -20,6 +20,8 @@
     <string name="tier_1_chip">T1</string>
     <string name="tier_2_chip">T2</string>
     <string name="tier_3_chip">T3</string>
+    <string name="full_access_chip">Full Access</string>
+    <string name="guided_access_chip">Custom Policy</string>
     <string name="stop_button">STOP</string>
     <string name="kill_switch_desc">Emergency stop all agent actions</string>
     <string name="display_selector_label">Display</string>
@@ -30,10 +32,10 @@
     <!-- Agent Screen -->
     <string name="agent_new_session">New Task</string>
     <string name="agent_history">History</string>
-    <string name="agent_prompt_placeholder">Tell DexAI what to plan, inspect, or run…</string>
+    <string name="agent_prompt_placeholder">Message DexAI (Enter = send, Shift+Enter = newline)…</string>
     <string name="agent_send">Run</string>
-    <string name="agent_empty_title">Local-first DeX agent ready</string>
-    <string name="agent_empty_subtitle">Pick a display and control tier above, then ask DexAI to inspect the screen, edit workspace files, run commands, or call MCP tools.</string>
+    <string name="agent_empty_title">Unrestricted DeX agent ready</string>
+    <string name="agent_empty_subtitle">Pick a display above, then ask DexAI to inspect the screen, control apps, install Termux, edit workspace files, or call MCP tools.</string>
     <string name="agent_tokens_cost">Tokens: %1$d in / %2$d out • $%3$.4f</string>
     <string name="agent_confirm_title">Confirm risky action</string>
     <string name="agent_confirm_allow">Allow once</string>
@@ -128,13 +130,16 @@
     <!-- Control, Displays, Security & Permissions Screen -->
     <string name="security_displays_title">Displays &amp; DeX</string>
     <string name="security_refresh_displays">Refresh</string>
-    <string name="security_tiers_title">Control Tiers</string>
-    <string name="security_tier1_desc">Tier 1 — AccessibilityService (UI tree, gestures, screenshots per displayId)</string>
-    <string name="security_tier2_desc">Tier 2 — Shizuku / Wireless Debugging Shell (STUB: requires paired Shizuku)</string>
-    <string name="security_tier3_desc">Tier 3 — Optional Root (OFF by default, auto-detected)</string>
+    <string name="security_tiers_title">Unified Full Access</string>
+    <string name="security_unrestricted_title">Unrestricted AI Autonomy</string>
+    <string name="security_unrestricted_desc">Trust the model to execute all tools automatically without confirmation dialogs (STOP &amp; 3× Vol-Down always remain active).</string>
+    <string name="security_tier1_desc">AccessibilityService (UI tree, click_node, gestures, screenshots per displayId)</string>
+    <string name="security_tier2_desc">Shizuku / Wireless Debugging (auto-used when bound)</string>
+    <string name="security_tier3_desc">Root (su) Auto-Escalation (used automatically if su exists)</string>
     <string name="security_kill_title">Emergency Kill Switches</string>
     <string name="security_vol_kill_label">Triple Volume-Down Kill Switch</string>
-    <string name="security_policy_title">Risk Action Policies (Per Tier)</string>
+    <string name="security_policy_title">Action Policies</string>
+    <string name="security_allow_all_btn">Allow All</string>
     <string name="security_perms_title">Permissions &amp; Why Needed</string>
     <string name="security_audit_title">Local Audit Log</string>
     <string name="security_audit_clear">Clear Log</string>
@@ -174,8 +179,8 @@
     <string name="evo_audit_title">Self-Audit</string>
     <string name="evo_run_audit">Run Audit</string>
     <string name="evo_audit_subtitle">Scans real diagnostic logs (crashes, errors, truncations, slow turns), backup state, and Build Bridge connectivity to propose concrete patches.</string>
-    <string name="evo_research_title">Web Research (Allowlisted)</string>
-    <string name="evo_research_subtitle">HTTPS-only search limited to approved developer docs (Android, Kotlin, GitHub, NVIDIA, OpenAI, Anthropic, Google AI) with anti-SSRF filtering.</string>
+    <string name="evo_research_title">Open Web Research (HTTPS)</string>
+    <string name="evo_research_subtitle">Searches the open web and fetches any public HTTPS URL (with private/local LAN IP SSRF guard).</string>
     <string name="evo_research_hint">Search docs, Kotlin, Compose, DeX…</string>
     <string name="evo_add_proposal">Add to Queue</string>
     <string name="evo_queue_title">Evolution Queue</string>

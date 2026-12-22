@@ -70,6 +70,8 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -108,7 +110,7 @@ fun AgentScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var inputText by remember { mutableStateOf("") }
+    var inputValue by remember { mutableStateOf(TextFieldValue("")) }
     var isSending by remember { mutableStateOf(false) }
     var lastSendAtMs by remember { mutableLongStateOf(0L) }
     var showHistory by remember { mutableStateOf(false) }
@@ -133,11 +135,11 @@ fun AgentScreen(
 
     val dispatchPrompt: () -> Unit = {
         val now = System.currentTimeMillis()
-        val payload = inputText.trim()
+        val payload = inputValue.text.trim()
         if (payload.isNotEmpty() && !agentState.isRunning && !isSending && now - lastSendAtMs >= 600L) {
             isSending = true
             lastSendAtMs = now
-            inputText = ""
+            inputValue = TextFieldValue("")
             onSendPrompt(payload)
         }
     }
@@ -476,34 +478,46 @@ fun AgentScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
+                    value = inputValue,
+                    onValueChange = { inputValue = it },
                     placeholder = { Text(tr(R.string.agent_prompt_placeholder), style = MaterialTheme.typography.bodyMedium) },
-                    maxLines = 4,
+                    maxLines = 6,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("agent_prompt_input")
                         .onPreviewKeyEvent { ev ->
                             val isEnterKey = ev.key == Key.Enter || ev.key == Key.NumPadEnter
-                            if (ev.type == KeyEventType.KeyDown && isEnterKey) {
-                                if (ev.isShiftPressed) {
-                                    // Shift+Enter explicitly inserts a newline
-                                    false
-                                } else if (!ev.isAltPressed && ev.nativeKeyEvent.repeatCount == 0) {
-                                    // Plain Enter (or Ctrl+Enter) sends immediately on DeX hardware keyboards
-                                    dispatchPrompt()
-                                    true
-                                } else {
-                                    // Consume key-repeat Enter events so a held key cannot duplicate prompts
-                                    ev.nativeKeyEvent.repeatCount > 0 && !ev.isAltPressed
+                            if (!isEnterKey) return@onPreviewKeyEvent false
+                            when (ev.type) {
+                                KeyEventType.KeyDown -> {
+                                    if (ev.isShiftPressed) {
+                                        if (ev.nativeKeyEvent.repeatCount == 0) {
+                                            val cur = inputValue
+                                            val start = cur.selection.min.coerceIn(0, cur.text.length)
+                                            val end = cur.selection.max.coerceIn(start, cur.text.length)
+                                            val nextText = cur.text.substring(0, start) + "\n" + cur.text.substring(end)
+                                            inputValue = TextFieldValue(
+                                                text = nextText,
+                                                selection = TextRange(start + 1)
+                                            )
+                                        }
+                                        true
+                                    } else if (!ev.isAltPressed && ev.nativeKeyEvent.repeatCount == 0) {
+                                        dispatchPrompt()
+                                        true
+                                    } else {
+                                        !ev.isAltPressed
+                                    }
                                 }
-                            } else false
+                                KeyEventType.KeyUp -> !ev.isAltPressed
+                                else -> false
+                            }
                         }
                 )
                 FilledIconButton(
                     onClick = dispatchPrompt,
-                    enabled = inputText.isNotBlank() && !agentState.isRunning && !isSending,
+                    enabled = inputValue.text.isNotBlank() && !agentState.isRunning && !isSending,
                     modifier = Modifier
                         .size(52.dp)
                         .testTag("agent_send_button")

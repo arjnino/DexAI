@@ -259,6 +259,7 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                         onToggleTheme = viewModel::toggleTheme,
                         onSetLanguage = viewModel::setLanguage,
                         onSetRootEnabled = viewModel::setRootEnabled,
+                        onSetUnrestrictedMode = viewModel::setUnrestrictedMode,
                         onSetVolumeKill = viewModel::setVolumeKillSwitch,
                         onUpdatePolicy = viewModel::updatePolicy,
                         onClearAudit = viewModel::clearAuditLogs,
@@ -343,6 +344,9 @@ fun DexAIAppShell(viewModel: DexAIViewModel) {
                             displays = displays,
                             selectedDisplayId = selectedDisplayId,
                             rootEnabled = prefs.rootEnabled,
+                            tierStatus = tierStatus,
+                            unrestrictedMode = prefs.unrestrictedMode,
+                            onFullAccessClick = { viewModel.selectTab(DexTab.SECURITY) },
                             onSelectTier = viewModel::selectTier,
                             onSelectDisplay = viewModel::selectDisplay,
                             onEmergencyStop = viewModel::emergencyStop
